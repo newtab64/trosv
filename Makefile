@@ -65,3 +65,6 @@ backup: ## Chay sao luu database va storage volume vao thu muc backups
 	bash infra/backup/backup.sh
 
 check: lint-api test-api lint-web build-web ## Chay toan bo cac buoc kiem tra (lint-api, test-api, lint-web, build-web)
+
+ci: ## Chay CI Forgejo o local (can forgejo-runner va Docker); mot job: make ci JOB=api-rust
+	forgejo-runner exec --env-file /dev/null -i -self-hosted $(if $(JOB),-j $(JOB))

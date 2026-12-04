@@ -23,6 +23,8 @@ export default defineConfig({
     baseURL,
     trace: "retain-on-failure",
     locale: "vi-VN",
+    // CI on Debian uses the distro chromium (forgejo workflow); otherwise Playwright's own.
+    launchOptions: { executablePath: process.env.CHROMIUM_PATH },
   },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
 });

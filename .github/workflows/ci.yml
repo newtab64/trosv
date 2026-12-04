@@ -35,6 +35,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       api: ${{ steps.filter.outputs.api }}
+      api_rust: ${{ steps.filter.outputs.api_rust }}
       web: ${{ steps.filter.outputs.web }}
       ai: ${{ steps.filter.outputs.ai }}
       infra: ${{ steps.filter.outputs.infra }}
@@ -53,7 +54,7 @@ jobs:
           set -euo pipefail
           emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
           if [ "$EVENT" != "pull_request" ]; then
-            for k in api web ai infra e2e; do emit "$k" true; done
+            for k in api api_rust web ai infra e2e; do emit "$k" true; done
             exit 0
           fi
           files="$(git diff --name-only "$BASE...$HEAD")"
@@ -61,18 +62,24 @@ jobs:
           # Shared inputs (CI itself, compose, Makefile) can affect every area.
           shared='^(\.github/|docker-compose\.yml$|Makefile$|\.env\.example$)'
           api="$(hit "^apps/api/|$shared")"
+          api_rust="$(hit "^(apps/api-rust/|docker-compose\.rust\.yml$)|$shared")"
           web="$(hit "^apps/web/|$shared")"
           ai="$(hit "^apps/ai-service/|$shared")"
           infra="$(hit "^(apps/[^/]+/Dockerfile|infra/|scripts/)|$shared")"
           # The browser tests exercise API + web together, and need the web bundle.
           e2e=false
           if [ "$api" = true ] || [ "$web" = true ]; then e2e=true; web=true; fi
-          emit api "$api"; emit web "$web"; emit ai "$ai"; emit infra "$infra"; emit e2e "$e2e"
+          emit api "$api"; emit api_rust "$api_rust"; emit web "$web"; emit ai "$ai"; emit infra "$infra"; emit e2e "$e2e"
 
   api:
     needs: changes
     if: needs.changes.outputs.api == 'true'
     uses: ./.github/workflows/_api.yml
+
+  api-rust:
+    needs: changes
+    if: needs.changes.outputs.api_rust == 'true'
+    uses: ./.github/workflows/_api-rust.yml
 
   web:
     needs: changes
@@ -129,7 +136,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, api, web, ai-service, infra, e2e, stack, secrets]
+    needs: [changes, api, api-rust, web, ai-service, infra, e2e, stack, secrets]
     steps:
       - name: Every job succeeded or was legitimately skipped
         env:

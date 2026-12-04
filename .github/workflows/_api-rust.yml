@@ -1,0 +1,57 @@
+name: API Rust (reusable)
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  api-rust:
+    name: api-rust
+    # GitHub only hosts Ubuntu runners, so the job runs inside Debian 13. Debian's own
+    # rustc is 1.85 and the crate needs 1.99, hence the official Rust image on trixie.
+    runs-on: ubuntu-latest
+    container: rust:1.99-trixie
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/api-rust
+    services:
+      postgres:
+        image: postgres:16-trixie
+        env:
+          POSTGRES_DB: rental_test
+          POSTGRES_USER: rental
+          POSTGRES_PASSWORD: rental
+        options: >-
+          --health-cmd "pg_isready -U rental"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CARGO_TERM_COLOR: always
+      # Tests create their own databases, so the user must be allowed to.
+      DATABASE_URL: postgres://rental:rental@postgres:5432/rental_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - run: rustup component add clippy rustfmt
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            /usr/local/cargo/registry
+            apps/api-rust/target
+          key: api-rust-${{ hashFiles('apps/api-rust/Cargo.lock') }}
+          restore-keys: api-rust-
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      # Strictest lints in Cargo.toml; any warning fails the job.
+      - name: clippy (zero warnings)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
