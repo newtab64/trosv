@@ -1,12 +1,11 @@
-use laravel::auth::{Authenticatable, Authenticated, RememberToken};
+use laravel::auth::{Authenticatable, Authenticated, RememberToken, RequestGuard};
 use laravel::hash::{self, PasswordHash};
 use laravel::model::{create, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
-use laravel_sanctum::{HasApiTokens, PersonalAccessToken};
+use laravel_sanctum::{Guard, HasApiTokens};
 use serde_json::{Value, json};
 
-use crate::config::trosv::Trosv;
 use crate::shared::errors::{forbidden, message};
 use crate::shared::input;
 use crate::shared::validation::{
@@ -130,22 +129,7 @@ impl User {
 
 /// The bearer token's user on a public route, where a bad token just means a guest.
 pub(crate) async fn viewer(request: &Request) -> laravel::Result<Option<User>> {
-    let Some(token) = request.bearer_token() else {
-        return Ok(None);
-    };
-    let Some(found) = PersonalAccessToken::find_token(token).await? else {
-        return Ok(None);
-    };
-    let ttl = laravel::config().section::<Trosv>().token_ttl_minutes;
-    let ttl = i64::try_from(ttl).unwrap_or(i64::MAX).saturating_mul(60);
-    let now = laravel::now().timestamp().as_second();
-    if found
-        .created_at
-        .is_none_or(|created| created.as_second().saturating_add(ttl) <= now)
-    {
-        return Ok(None);
-    }
-    found.tokenable::<User>().await
+    laravel::resolve::<Guard<User>>().await?.user(request).await
 }
 
 async fn token_body(user: &User) -> laravel::Result<Value> {

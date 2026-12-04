@@ -11,7 +11,6 @@ use serde_json::Value;
 
 use crate::modules::auth::User;
 use crate::shared::errors::not_found;
-use crate::shared::sql::{self, NOW};
 
 pub(crate) use attachment::attachment;
 pub(crate) use conversation::{index, store, store_direct};
@@ -55,14 +54,6 @@ impl Conversation {
         }
     }
 
-    async fn touch(&self) -> laravel::Result<()> {
-        sql::query(format!("UPDATE conversations SET updated_at = {NOW} WHERE id = $1"))?
-            .bind(self.id)
-            .update()
-            .await?;
-        Ok(())
-    }
-
     fn channels(&self) -> [String; 3] {
         [
             format!("conversation.{}", self.id),
@@ -74,11 +65,14 @@ impl Conversation {
 
 /// The message is already stored, so a broadcast failure must not fail the request.
 async fn publish(channels: &[String], event: &str, payload: Value) {
-    for channel in channels {
+    let send = async |index: usize| {
+        let Some(channel) = channels.get(index) else { return };
         if let Err(error) = broadcast::private(channel).send_now(event, payload.clone()).await {
             tracing::warn!(%error, event, "broadcast failed");
         }
-    }
+    };
+    // Nothing has more than the three channels of a conversation.
+    tokio::join!(send(0), send(1), send(2));
 }
 
 pub(crate) fn channels(channel: &mut Channels) {

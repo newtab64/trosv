@@ -78,42 +78,44 @@ async fn conversations(user: &User, only: Option<i64>) -> laravel::Result<Vec<Va
     .bind(only)
     .select_as::<Row>()
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(|mut row| {
-            if only.is_some() {
-                row.unread_count = 0; // PHP does not count unread messages here
-            }
-            row.resource()
-        })
-        .collect())
+    Ok(rows.iter().map(Row::resource).collect())
 }
 
 pub(crate) async fn index(Authenticated(user): Authenticated<User>) -> laravel::Result<Json<Value>> {
     Ok(Json(json!({ "data": conversations(&user, None).await? })))
 }
 
-/// One conversation per pair of people, whichever of them started it.
-async fn find_or_create(me: i64, other: i64, listing: Option<i64>) -> laravel::Result<(Conversation, bool)> {
-    let created = sql::query(format!(
-        "INSERT INTO conversations (student_id, landlord_id, listing_id, created_at, updated_at)
-         VALUES ($1, $2, $3, {NOW}, {NOW}) ON CONFLICT DO NOTHING RETURNING id"
-    ))?
-    .bind(me)
-    .bind(other)
-    .bind(listing)
-    .scalar::<i64>()
-    .await?
-    .is_some();
-    let found = db::query!(
+async fn between(me: i64, other: i64) -> laravel::Result<Option<Conversation>> {
+    Ok(db::query!(
         "SELECT id, listing_id, student_id, landlord_id FROM conversations
-         WHERE (student_id = {me} AND landlord_id = {other}) OR (student_id = {other} AND landlord_id = {me})"
+         WHERE LEAST(student_id, landlord_id) = LEAST({me}::bigint, {other}::bigint)
+           AND GREATEST(student_id, landlord_id) = GREATEST({me}::bigint, {other}::bigint)"
     )
     .select_as::<Conversation>()
     .await?
     .into_iter()
-    .next()
-    .ok_or_else(not_found)?;
+    .next())
+}
+
+/// One conversation per pair of people, whichever of them started it.
+async fn find_or_create(me: i64, other: i64, listing: Option<i64>) -> laravel::Result<(Conversation, bool)> {
+    let mut created = false;
+    let mut found = between(me, other).await?;
+    if found.is_none() {
+        // A parallel request may win this insert; both then read the same row.
+        created = sql::query(format!(
+            "INSERT INTO conversations (student_id, landlord_id, listing_id, created_at, updated_at)
+             VALUES ($1, $2, $3, {NOW}, {NOW}) ON CONFLICT DO NOTHING RETURNING id"
+        ))?
+        .bind(me)
+        .bind(other)
+        .bind(listing)
+        .scalar::<i64>()
+        .await?
+        .is_some();
+        found = between(me, other).await?;
+    }
+    let found = found.ok_or_else(not_found)?;
     if listing.is_some() && found.listing_id != listing {
         sql::query(format!(
             "UPDATE conversations SET listing_id = $2, updated_at = {NOW} WHERE id = $1"
@@ -124,6 +126,39 @@ async fn find_or_create(me: i64, other: i64, listing: Option<i64>) -> laravel::R
         .await?;
     }
     Ok((found, created))
+}
+
+/// Introduces the chat with the room's link, but not again within 15 minutes.
+async fn greet(conversation: &Conversation, user: &User, listing: i64) -> laravel::Result<()> {
+    let link = format!("/rooms/{listing}");
+    let id = conversation.id;
+    let sent = db::transaction(async |_tx| {
+        // Locks the conversation so a double click cannot greet twice.
+        db::query!("SELECT id FROM conversations WHERE id = {id} FOR UPDATE")
+            .select()
+            .await?;
+        let recent = sql::query(format!(
+            "SELECT id FROM messages WHERE conversation_id = $1 AND sender_id = $2 AND body = $3
+               AND created_at >= {NOW} - interval '15 minutes' LIMIT 1"
+        ))?
+        .bind(id)
+        .bind(user.id)
+        .bind(link.clone())
+        .scalar::<i64>()
+        .await?;
+        let mut sent = Vec::new();
+        if recent.is_none() {
+            for body in ["Chào bạn, mình quan tâm đến phòng trọ này:", &link] {
+                sent.push(insert(conversation, user, body, None, None).await?);
+            }
+        }
+        Ok(sent)
+    })
+    .await?;
+    for message in sent {
+        announce(conversation, user, message).await?;
+    }
+    Ok(())
 }
 
 async fn respond(user: &User, id: i64, created: bool) -> laravel::Result<(StatusCode, Json<Value>)> {
@@ -157,31 +192,7 @@ pub(crate) async fn store(
     }
     let (conversation, created) = find_or_create(user.id, owner, Some(listing)).await?;
 
-    // The room link introduces the chat, but not again within 15 minutes.
-    let link = format!("/rooms/{listing}");
-    let recent = sql::query(format!(
-        "SELECT id FROM messages WHERE conversation_id = $1 AND sender_id = $2 AND body = $3
-           AND created_at >= {NOW} - interval '15 minutes' LIMIT 1"
-    ))?
-    .bind(conversation.id)
-    .bind(user.id)
-    .bind(link.clone())
-    .scalar::<i64>()
-    .await?;
-    if recent.is_none() {
-        let hello = insert(
-            &conversation,
-            &user,
-            "Chào bạn, mình quan tâm đến phòng trọ này:",
-            None,
-            None,
-        )
-        .await?;
-        let room = insert(&conversation, &user, &link, None, None).await?;
-        conversation.touch().await?;
-        announce(&conversation, &user, hello).await?;
-        announce(&conversation, &user, room).await?;
-    }
+    greet(&conversation, &user, listing).await?;
     respond(&user, conversation.id, created).await
 }
 

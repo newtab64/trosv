@@ -21,7 +21,7 @@ struct Row {
     unsent: bool,
     body: Option<String>,
     seen_at: Option<String>,
-    reactions: Option<Value>,
+    reactions: Value,
     attachment_name: Option<String>,
     has_attachment: bool,
     created_at: Option<String>,
@@ -29,7 +29,8 @@ struct Row {
 
 fn select() -> String {
     format!(
-        "SELECT m.id, m.sender_id, m.deleted_at IS NOT NULL AS unsent, m.body, {} AS seen_at, m.reactions,
+        "SELECT m.id, m.sender_id, m.deleted_at IS NOT NULL AS unsent, m.body, {} AS seen_at,
+                COALESCE(NULLIF(m.reactions, '[]'::jsonb), '{{}}'::jsonb) AS reactions,
                 m.attachment_name, COALESCE(m.attachment_path <> '', false) AS has_attachment, {} AS created_at
          FROM messages m",
         iso("m.seen_at"),
@@ -48,7 +49,7 @@ impl Row {
             "is_unsent": self.unsent,
             "body": self.body.as_ref().filter(|_| sent),
             "seen_at": self.seen_at,
-            "reactions": self.reactions.clone().unwrap_or_else(|| json!({})),
+            "reactions": self.reactions,
             "attachment_name": self.attachment_name.as_ref().filter(|_| sent),
             "attachment_url": (sent && self.has_attachment).then(|| attachment_url(self.id)),
             "created_at": self.created_at,
@@ -97,8 +98,10 @@ pub(super) async fn insert(
     path: Option<String>,
     name: Option<String>,
 ) -> laravel::Result<i64> {
+    // One statement, so a stored message always moves its conversation to the top.
     sql::query(format!(
-        "INSERT INTO messages (conversation_id, sender_id, body, attachment_path, attachment_name, created_at, updated_at)
+        "WITH touched AS (UPDATE conversations SET updated_at = {NOW} WHERE id = $1)
+         INSERT INTO messages (conversation_id, sender_id, body, attachment_path, attachment_name, created_at, updated_at)
          VALUES ($1, $2, $3, $4, $5, {NOW}, {NOW}) RETURNING id"
     ))?
     .bind(conversation.id)
@@ -181,7 +184,6 @@ pub(crate) async fn send(
             return Err(error);
         }
     };
-    conversation.touch().await?;
     let row = announce(&conversation, &user, message).await?;
     Ok((StatusCode::CREATED, Json(json!({ "data": row }))))
 }

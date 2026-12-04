@@ -46,8 +46,7 @@ pub(crate) async fn destroy(
 ) -> laravel::Result<Json<Value>> {
     let (found, conversation) = message(id, &user).await?;
     let done = || Ok(Json(json!({ "data": null })));
-    let event = |removed: bool, deleted_for: Vec<i64>, unsent: bool| {
-        let last = unsent.then(|| json!({ "body": UNSENT, "created_at": found.created_at }));
+    let event = |removed: bool, deleted_for: &[i64], last: Option<Value>| {
         json!({
             "conversation_id": conversation.id,
             "message_id": id,
@@ -73,22 +72,20 @@ pub(crate) async fn destroy(
             "WITH old AS (SELECT id, attachment_path FROM messages WHERE id = $1 AND deleted_at IS NULL FOR UPDATE)
              UPDATE messages m SET deleted_at = {NOW}, deleted_for_user_ids = NULL, attachment_path = NULL,
                     updated_at = {NOW}
-             FROM old WHERE m.id = old.id RETURNING COALESCE(old.attachment_path, '')"
+             FROM old WHERE m.id = old.id
+             RETURNING COALESCE(old.attachment_path, '') AS path, NOT EXISTS (
+                SELECT 1 FROM messages n WHERE n.conversation_id = m.conversation_id AND n.id > m.id) AS newest"
         ))?
         .bind(id)
-        .scalar::<String>()
+        .select_as::<(String, bool)>()
         .await?;
-        if let Some(path) = unsent {
+        if let Some((path, newest)) = unsent.into_iter().next() {
+            // The preview in the chat list changes only if this was its last message.
+            let last = newest.then(|| json!({ "body": UNSENT, "created_at": found.created_at }));
             if !path.is_empty() {
                 files::remove("local", &path).await;
             }
-            // PHP broadcasts the stale copy, so `last_message` is null here too.
-            publish(
-                &conversation.channels(),
-                "message.deleted",
-                event(true, Vec::new(), false),
-            )
-            .await;
+            publish(&conversation.channels(), "message.deleted", event(true, &[], last)).await;
         }
         return done();
     }
@@ -107,7 +104,7 @@ pub(crate) async fn destroy(
         publish(
             &conversation.channels(),
             "message.deleted",
-            event(false, vec![user.id], found.unsent),
+            event(false, &[user.id], None),
         )
         .await;
     }

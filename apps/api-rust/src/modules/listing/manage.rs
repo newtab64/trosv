@@ -2,7 +2,7 @@ use laravel::db;
 use laravel::prelude::*;
 use serde_json::{Value, json};
 
-use super::detail::saved_detail;
+use super::detail::detail;
 use super::{Search, TYPES, find};
 use crate::modules::auth::{LANDLORD, User};
 use crate::shared::errors::not_found;
@@ -124,14 +124,16 @@ async fn save(user: &User, id: Option<i64>, data: &Input) -> laravel::Result<i64
         let saved = id.map_or_else(insert, update);
         let listing = saved.scalar::<i64>().await?.ok_or_else(not_found)?;
         if let Some(amenities) = amenities {
-            db::query!("DELETE FROM amenity_listing WHERE listing_id = {listing}").delete().await?;
-            for amenity in amenities {
-                db::query!(
-                    "INSERT INTO amenity_listing (listing_id, amenity_id) VALUES ({listing}, {amenity}) ON CONFLICT DO NOTHING"
-                )
-                .insert()
+            db::query!("DELETE FROM amenity_listing WHERE listing_id = {listing}")
+                .delete()
                 .await?;
-            }
+            db::query!(
+                "INSERT INTO amenity_listing (listing_id, amenity_id)
+                 SELECT {listing}, value::bigint FROM jsonb_array_elements_text({amenities}::jsonb)
+                 ON CONFLICT DO NOTHING"
+            )
+            .insert()
+            .await?;
         }
         Ok(listing)
     })
@@ -145,7 +147,8 @@ pub(crate) async fn store(
     user.require(LANDLORD)?;
     let data = validated(&input::all(&request)?, false).await?;
     let id = save(&user, None, &data).await?;
-    Ok((StatusCode::CREATED, saved_detail(find(id).await?, &user).await?))
+    let body = detail(find(id).await?, Some(&user)).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "data": body }))))
 }
 
 pub(crate) async fn update(
@@ -158,7 +161,8 @@ pub(crate) async fn update(
     let data = validated(&input::all(&request)?, true).await?;
     listing.owned_by(&user)?;
     save(&user, Some(id), &data).await?;
-    saved_detail(find(id).await?, &user).await
+    let body = detail(find(id).await?, Some(&user)).await?;
+    Ok(Json(json!({ "data": body })))
 }
 
 pub(crate) async fn destroy(

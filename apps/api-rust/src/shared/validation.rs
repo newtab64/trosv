@@ -1,7 +1,7 @@
 //! Laravel PHP's loose validation, so 422 bodies stay byte-identical to apps/api.
 //! The framework's typed input rejects "12" for an integer and answers in English.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
 use laravel::db;
 use serde_json::{Map, Value, json};
@@ -159,8 +159,7 @@ impl<'a> Validator<'a> {
 
     pub(crate) async fn errors(&self) -> laravel::Result<Errors> {
         let mut errors = Errors::default();
-        // One query per distinct id, not per list item.
-        let mut known: HashMap<(&str, i64), bool> = HashMap::new();
+        let known = self.existing().await?;
 
         for (pattern, rules) in &self.rules {
             for (path, value) in self.expand(pattern) {
@@ -171,7 +170,7 @@ impl<'a> Validator<'a> {
                     if !Self::applies(*rule, rules, value, &path, &errors) {
                         continue;
                     }
-                    if !self.passes(*rule, rules, value, &path, &mut known).await? {
+                    if !self.passes(*rule, rules, value, &path, &known).await? {
                         errors.add(&path, self.message(&path, pattern, *rule, rules));
                         if matches!(rule, Required) {
                             break;
@@ -184,6 +183,34 @@ impl<'a> Validator<'a> {
             }
         }
         Ok(errors)
+    }
+
+    /// The rows that `Exists` rules ask for: one query per rule, however many ids were sent.
+    async fn existing(&self) -> laravel::Result<HashSet<(&'static str, i64)>> {
+        let mut known = HashSet::new();
+        for (pattern, rules) in &self.rules {
+            for rule in rules {
+                let Exists(table) = *rule else { continue };
+                let ids: Vec<i64> = self
+                    .expand(pattern)
+                    .into_iter()
+                    .filter_map(|(_, value)| to_int(value?))
+                    .collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                let sql = format!(
+                    "SELECT id FROM {table} WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text($1::jsonb))"
+                );
+                let rows = db::default_connection()?
+                    .query(db::sqlx::AssertSqlSafe(sql))
+                    .bind(json!(ids))
+                    .select_as::<(i64,)>()
+                    .await?;
+                known.extend(rows.into_iter().map(|(id,)| (table, id)));
+            }
+        }
+        Ok(known)
     }
 
     /// `history.*.role` => one entry per item. An absent list or a non-list yields nothing.
@@ -228,7 +255,7 @@ impl<'a> Validator<'a> {
         rules: &[Rule],
         value: Option<&Value>,
         path: &str,
-        known: &mut HashMap<(&'static str, i64), bool>,
+        known: &HashSet<(&'static str, i64)>,
     ) -> laravel::Result<bool> {
         let value = value.unwrap_or(&Value::Null);
         Ok(match rule {
@@ -250,23 +277,7 @@ impl<'a> Validator<'a> {
             Max(max) => size(value, rules) <= max,
             Between(min, max) => (min..=max).contains(&size(value, rules)),
             In(allowed) => scalar(value).is_some_and(|text| allowed.contains(&text.as_str())),
-            Exists(table) => match to_int(value) {
-                None => false,
-                Some(id) => {
-                    if let Some(found) = known.get(&(table, id)) {
-                        return Ok(*found);
-                    }
-                    let sql = format!("SELECT 1::bigint FROM {table} WHERE id = $1");
-                    let found = db::default_connection()?
-                        .query(db::sqlx::AssertSqlSafe(sql))
-                        .bind(id)
-                        .scalar::<i64>()
-                        .await?
-                        .is_some();
-                    known.insert((table, id), found);
-                    found
-                }
-            },
+            Exists(table) => to_int(value).is_some_and(|id| known.contains(&(table, id))),
             UniqueEmail => {
                 let email = scalar(value).unwrap_or_default().to_lowercase();
                 db::query!("SELECT id FROM users WHERE email = {email}")

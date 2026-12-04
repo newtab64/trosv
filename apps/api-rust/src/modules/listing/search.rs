@@ -122,7 +122,9 @@ pub(crate) async fn index(request: Request) -> laravel::Result<Json<Value>> {
     if let Some(kind) = text("type") {
         filters.push(format!("l.type = {}", push(Bind::Text(kind.to_owned()))));
     }
-    let amenities = to_ids(data.get("amenity_ids")).unwrap_or_default();
+    let mut amenities = to_ids(data.get("amenity_ids")).unwrap_or_default();
+    amenities.sort_unstable();
+    amenities.dedup();
     for id in amenities {
         filters.push(format!(
             "EXISTS (SELECT 1 FROM amenity_listing al WHERE al.listing_id = l.id AND al.amenity_id = {})",

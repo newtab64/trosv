@@ -18,6 +18,7 @@ struct Review {
     id: i64,
     student_id: i64,
     student: String,
+    avatar: Option<String>,
     listing_rating: i32,
     landlord_rating: i32,
     comment: Option<String>,
@@ -26,7 +27,7 @@ struct Review {
 
 fn select() -> String {
     format!(
-        "SELECT r.id, r.student_id, u.name AS student, r.listing_rating::int AS listing_rating,
+        "SELECT r.id, r.student_id, u.name AS student, u.avatar, r.listing_rating::int AS listing_rating,
                 r.landlord_rating::int AS landlord_rating, r.comment, {} AS created_at
          FROM reviews r JOIN users u ON u.id = r.student_id",
         iso("r.created_at")
@@ -34,14 +35,13 @@ fn select() -> String {
 }
 
 impl Review {
-    /// PHP loads the student as `id,name` only, so the avatar is always the derived one.
     fn resource(&self) -> Value {
         json!({
             "id": self.id,
             "student": {
                 "id": self.student_id,
                 "name": self.student,
-                "avatar": avatar_key(self.student_id, None),
+                "avatar": avatar_key(self.student_id, self.avatar.as_deref()),
             },
             "listing_rating": self.listing_rating,
             "landlord_rating": self.landlord_rating,

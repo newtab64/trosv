@@ -20,10 +20,11 @@ pub(super) fn favorites_of(user: Option<&User>) -> i64 {
     user.filter(|user| user.is_student()).map_or(0, |user| user.id)
 }
 
-/// The student's chat about this room, and whether they may still review it.
-async fn chat_state(listing: i64, student: i64) -> laravel::Result<(Option<i64>, bool)> {
+/// The student's chat with this landlord, and whether they may still review the room.
+/// A pair has one chat whatever the room, and reviewing needs only that chat.
+async fn chat_state(listing: i64, owner: i64, student: i64) -> laravel::Result<(Option<i64>, bool)> {
     let conversation =
-        db::query!("SELECT id FROM conversations WHERE listing_id = {listing} AND student_id = {student}")
+        db::query!("SELECT id FROM conversations WHERE student_id = {student} AND landlord_id = {owner}")
             .scalar::<i64>()
             .await?;
     let reviewed = db::query!("SELECT id FROM reviews WHERE listing_id = {listing} AND student_id = {student}")
@@ -33,7 +34,7 @@ async fn chat_state(listing: i64, student: i64) -> laravel::Result<(Option<i64>,
     Ok((conversation, conversation.is_some() && !reviewed))
 }
 
-async fn detail(listing: Found, user: Option<&User>) -> laravel::Result<Value> {
+pub(super) async fn detail(listing: Found, user: Option<&User>) -> laravel::Result<Value> {
     let mut body = find_summary(listing.id, favorites_of(user))
         .await?
         .ok_or_else(not_found)?
@@ -77,7 +78,7 @@ async fn detail(listing: Found, user: Option<&User>) -> laravel::Result<Value> {
     });
 
     let (conversation, can_review) = match user.filter(|user| user.is_student()) {
-        Some(student) => chat_state(id, student.id).await?,
+        Some(student) => chat_state(id, owner, student.id).await?,
         None => (None, false),
     };
 
@@ -92,17 +93,6 @@ async fn detail(listing: Found, user: Option<&User>) -> laravel::Result<Value> {
         body.insert("can_review".into(), json!(can_review));
     }
     Ok(body)
-}
-
-/// A just-written listing answers without its city and rating, as in PHP.
-pub(super) async fn saved_detail(listing: Found, user: &User) -> laravel::Result<Json<Value>> {
-    let mut body = detail(listing, Some(user)).await?;
-    for path in ["/ward/city", "/avg_rating"] {
-        if let Some(field) = body.pointer_mut(path) {
-            *field = Value::Null;
-        }
-    }
-    Ok(Json(json!({ "data": body })))
 }
 
 pub(crate) async fn show(Params(id): Params<i64>, request: Request) -> laravel::Result<Json<Value>> {

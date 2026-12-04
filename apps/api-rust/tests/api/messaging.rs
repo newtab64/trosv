@@ -299,7 +299,7 @@ async fn reactions_keep_who_reacted(app: Application) {
         .await
         .assert_ok();
     let left = app.delete(&url).token(&chat.landlord.token).await.assert_ok().json();
-    assert_eq!(left["data"]["reactions"], json!([]));
+    assert_eq!(left["data"]["reactions"], json!({}));
 }
 
 #[laravel::test]
@@ -342,4 +342,63 @@ async fn unsending_succeeds_even_if_the_file_cannot_be_removed(app: Application)
         .await
         .assert_ok();
     assert!(!sent.broadcast_named("message.deleted").is_empty());
+}
+
+#[laravel::test]
+async fn unsending_changes_the_preview_only_for_the_last_message(app: Application) {
+    let chat = chat(&app).await;
+    let sent_ids = [say(&app, &chat, "một").await, say(&app, &chat, "hai").await];
+    let sent = broadcast::fake();
+    for id in sent_ids {
+        app.delete(format!("/api/messages/{id}?scope=unsent"))
+            .token(&chat.student.token)
+            .await
+            .assert_ok();
+    }
+    let previews: Vec<_> = sent
+        .broadcast_named("message.deleted")
+        .iter()
+        .map(|event| event.payload["conversation"]["last_message"]["body"].clone())
+        .collect();
+    assert_eq!(previews.iter().filter(|body| body.is_null()).count(), 3);
+    assert_eq!(
+        previews
+            .iter()
+            .filter(|body| *body == "Tin nhắn đã được thu hồi")
+            .count(),
+        3
+    );
+}
+
+#[laravel::test]
+async fn reopening_a_chat_counts_what_is_unread(app: Application) {
+    let chat = chat(&app).await;
+    app.post(&chat.url)
+        .token(&chat.landlord.token)
+        .json(json!({ "body": "còn phòng" }))
+        .await
+        .assert_created();
+    let room = room_of(&chat.landlord).await;
+    app.post("/api/conversations")
+        .token(&chat.student.token)
+        .json(json!({ "listing_id": room }))
+        .await
+        .assert_ok()
+        .assert_json_path("data.unread_count", 1);
+}
+
+#[laravel::test]
+async fn sending_moves_the_chat_to_the_top(app: Application) {
+    let chat = chat(&app).await;
+    let id = chat.id;
+    laravel::db::query!("UPDATE conversations SET updated_at = '2020-01-01' WHERE id = {id}")
+        .update()
+        .await
+        .unwrap();
+    say(&app, &chat, "mới").await;
+    let moved = laravel::db::query!("SELECT updated_at > '2021-01-01' FROM conversations WHERE id = {id}")
+        .scalar::<bool>()
+        .await
+        .unwrap();
+    assert_eq!(moved, Some(true));
 }

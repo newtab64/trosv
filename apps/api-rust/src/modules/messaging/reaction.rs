@@ -18,9 +18,9 @@ const EMOJI: &[&str] = &["👍", "❤️", "😂", "😮", "😢", "😠"];
 async fn react(id: i64, user: &User, conversation: &Conversation, emoji: Option<&str>) -> laravel::Result<Json<Value>> {
     let reactions = sql::one(
         sql::query(format!(
-            "UPDATE messages SET updated_at = {NOW}, reactions = COALESCE(NULLIF(
+            "UPDATE messages SET updated_at = {NOW}, reactions =
                 CASE WHEN $3::text IS NULL OR old.r ->> $2 = $3 THEN old.r - $2
-                     ELSE old.r || jsonb_build_object($2, $3) END, '{{}}'::jsonb), '[]'::jsonb)
+                     ELSE old.r || jsonb_build_object($2, $3) END
              FROM (SELECT id, COALESCE(NULLIF(reactions, '[]'::jsonb), '{{}}'::jsonb) AS r
                    FROM messages WHERE id = $1 FOR UPDATE) old
              WHERE messages.id = old.id RETURNING messages.reactions"

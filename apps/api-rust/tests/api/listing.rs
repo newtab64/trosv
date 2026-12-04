@@ -97,8 +97,9 @@ async fn landlords_manage_their_own_rooms(app: Application) {
         .assert_created()
         .assert_json(
             json!({ "data": { "price": 2_500_000, "area_m2": 25.3, "latitude": 10.776_912_3, "longitude": 106.7,
-            "status": "available", "ward": { "city": null }, "avg_rating": null, "description": null } }),
+            "status": "available", "ward": { "id": 1 }, "avg_rating": null, "description": null } }),
         )
+        .assert_json_path_where("data.ward.city.name", |city: String| !city.is_empty())
         .assert_json_count_at("data.amenities", 2)
         .json();
     let id = created["data"]["id"].as_i64().unwrap();
@@ -293,4 +294,62 @@ async fn reviews_need_a_chat_and_happen_once(app: Application) {
             json!({ "data": { "avg_rating": 5, "reviews_count": 1, "can_review": false,
             "ratings": { "listing_avg": 5, "landlord_avg": 4, "area_avg": 5 } } }),
         );
+}
+
+#[laravel::test]
+async fn one_chat_allows_reviewing_every_room_of_the_landlord(app: Application) {
+    let (owner, me) = (landlord(0).await, student(1).await);
+    laravel::db::query!("DELETE FROM reviews").delete().await.unwrap();
+    laravel::db::query!("DELETE FROM conversations").delete().await.unwrap();
+    let first = room_of(&owner).await;
+    let created = app.post("/api/listings").token(&owner.token).json(new_listing()).await;
+    let second = created.assert_created().json()["data"]["id"].as_i64().unwrap();
+    for room in [first, second] {
+        app.post("/api/conversations")
+            .token(&me.token)
+            .json(json!({ "listing_id": room }))
+            .await;
+    }
+    for room in [first, second] {
+        app.get(format!("/api/listings/{room}"))
+            .token(&me.token)
+            .await
+            .assert_json_path("data.can_review", true);
+    }
+}
+
+#[laravel::test]
+async fn an_expired_token_is_a_guest_on_public_pages(app: Application) {
+    let (owner, me) = (landlord(0).await, student(0).await);
+    let room = room_of(&owner).await;
+    let id = me.id;
+    laravel::db::query!(
+        "UPDATE personal_access_tokens SET expires_at = now() - interval '1 day' WHERE tokenable_id = {id}"
+    )
+    .update()
+    .await
+    .unwrap();
+    app.get(format!("/api/listings/{room}"))
+        .token(&me.token)
+        .await
+        .assert_ok()
+        .assert_json_path("data.landlord.phone", json!(null));
+}
+
+#[laravel::test]
+async fn many_or_repeated_ids_are_fine(app: Application) {
+    let owner = landlord(0).await;
+    app.get("/api/listings?amenity_ids[]=1&amenity_ids[]=1&amenity_ids[]=1")
+        .await
+        .assert_ok();
+    let mut form = new_listing();
+    form["amenity_ids"] = json!((1_000_000..1_005_000).collect::<Vec<i64>>());
+    app.post("/api/listings")
+        .token(&owner.token)
+        .json(form)
+        .await
+        .assert_status(422)
+        .assert_json_path_where("errors", |errors: serde_json::Value| {
+            errors.as_object().unwrap().len() == 5000
+        });
 }
