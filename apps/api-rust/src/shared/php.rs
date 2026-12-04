@@ -27,6 +27,16 @@ pub(crate) const fn whole(value: f64) -> i64 {
     value as i64
 }
 
+/// An integer as a float, as PHP and Python do in mixed arithmetic.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "std has no lossless i64 to f64 conversion; money and counts stay far below 2^53"
+)]
+pub(crate) const fn real(value: i64) -> f64 {
+    value as f64
+}
+
 /// PHP's `json_encode` writes a whole float without a decimal point (`5.0` => `5`).
 pub(crate) fn float(value: f64) -> serde_json::Value {
     if value.trunc().total_cmp(&value).is_eq() && value.abs() < 1e15 {

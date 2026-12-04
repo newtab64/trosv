@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
+mod gemini;
+mod local;
+
 use laravel::db;
-use laravel::http::client;
 use laravel::prelude::*;
-use laravel::time::ToSpan;
 use serde_json::{Map, Value, json};
 
 use crate::config::trosv::Trosv;
@@ -14,30 +17,55 @@ use crate::shared::validation::{
 };
 use crate::shared::{input, php};
 
-async fn post(path: &str, payload: Value, required: &[&str]) -> laravel::Result<Map<String, Value>> {
+#[derive(Debug, Clone, Copy)]
+enum Task {
+    Roommates,
+    PriceAdvice,
+    Areas,
+    Chat,
+    Description,
+}
+
+/// Gemini when it is configured, else (or when it fails) the local answer.
+async fn ask(task: Task, payload: Value, required: &[&str]) -> laravel::Result<Map<String, Value>> {
     let down = |reason: String| {
-        tracing::error!(path, reason, "AI service unavailable");
+        tracing::error!(?task, reason, "AI unavailable");
         laravel::Error::from(Failure::AiUnavailable(reason))
     };
-    let base = laravel::config()
-        .section::<Trosv>()
-        .ai_url
-        .trim_end_matches('/')
-        .to_owned();
-    let response = client::post(format!("{base}{path}"))
-        .timeout(15.seconds())
-        .accept_json()
-        .json(&payload)
-        .await
-        .map_err(|error| down(format!("AI service unreachable: {error}")))?;
-    if !response.successful() {
-        return Err(down(format!("AI service returned HTTP {}.", response.status())));
-    }
-    let Ok(Value::Object(data)) = response.json::<Value>() else {
-        return Err(down("AI service returned invalid JSON.".into()));
+    let settings = laravel::config();
+    let config = settings.section::<Trosv>();
+    let key = config.gemini_key();
+    let fake = config.fake_mode.trim().to_lowercase() != "false";
+    let written = match key.filter(|_| !fake) {
+        None => None,
+        Some(key) => match task {
+            Task::Roommates => gemini::roommates(key, &payload).await,
+            Task::PriceAdvice => gemini::price_advice(key, &payload).await,
+            Task::Areas => gemini::areas(key, &payload).await,
+            Task::Chat => gemini::chat(key, &payload).await,
+            Task::Description => gemini::description(key, &payload).await,
+        },
     };
-    if let Some(key) = required.iter().find(|key| !data.contains_key(**key)) {
-        return Err(down(format!("AI response is missing required field '{key}'.")));
+    let answer = match written {
+        Some(answer) => answer,
+        None if !fake && key.is_none() => {
+            return Err(down(
+                "GEMINI_API_KEY or LLM_API_KEY is not set and FAKE_MODE is off.".into(),
+            ));
+        }
+        None => match task {
+            Task::Roommates => local::roommates(&payload),
+            Task::PriceAdvice => local::price_advice(&payload).map_err(down)?,
+            Task::Areas => local::areas(&payload),
+            Task::Chat => local::chat(&payload),
+            Task::Description => local::description(&payload),
+        },
+    };
+    let Value::Object(data) = answer else {
+        return Err(down("AI answer is not an object.".into()));
+    };
+    if let Some(field) = required.iter().find(|field| !data.contains_key(**field)) {
+        return Err(down(format!("AI answer is missing required field '{field}'.")));
     }
     Ok(data)
 }
@@ -102,8 +130,8 @@ pub(crate) async fn roommates(Authenticated(me): Authenticated<User>) -> laravel
         return Ok(data(&json!([])));
     }
 
-    let response = post(
-        "/roommates",
+    let response = ask(
+        Task::Roommates,
         json!({
             "requester": candidate(&me),
             "candidates": found.iter().map(candidate).collect::<Vec<_>>(),
@@ -112,6 +140,16 @@ pub(crate) async fn roommates(Authenticated(me): Authenticated<User>) -> laravel
         &["results"],
     )
     .await?;
+
+    let school_ids: Vec<i64> = found.iter().filter_map(|user| user.school_id).collect();
+    let schools: HashMap<i64, String> = db::query!(
+        "SELECT id, name FROM schools
+         WHERE id IN (SELECT value::bigint FROM jsonb_array_elements_text({school_ids}::jsonb))"
+    )
+    .select_as::<(i64, String)>()
+    .await?
+    .into_iter()
+    .collect();
 
     let mine = interest_list(me.interests.as_deref());
     let mut results: Vec<(usize, i64, i64, Value)> = Vec::new();
@@ -126,10 +164,6 @@ pub(crate) async fn roommates(Authenticated(me): Authenticated<User>) -> laravel
         };
         let theirs = interest_list(user.interests.as_deref());
         let shared: Vec<&str> = mine.iter().copied().filter(|item| theirs.contains(item)).collect();
-        let school_id = user.school_id;
-        let school = db::query!("SELECT name FROM schools WHERE id = {school_id}")
-            .scalar::<String>()
-            .await?;
         let score = cast_int(row.get("score"));
         results.push((
             shared.len(),
@@ -138,7 +172,7 @@ pub(crate) async fn roommates(Authenticated(me): Authenticated<User>) -> laravel
             json!({
                 "user_id": user.id,
                 "name": user.name,
-                "school": school,
+                "school": user.school_id.as_ref().and_then(|school| schools.get(school)),
                 "interests": theirs,
                 "interests_shared": shared,
                 "score": score,
@@ -237,8 +271,8 @@ pub(crate) async fn price_advice(
         "max": prices.last(),
         "scope": scope,
     });
-    let response = post(
-        "/price-advice",
+    let response = ask(
+        Task::PriceAdvice,
         json!({
             "listing": {
                 "type": room.kind,
@@ -368,8 +402,8 @@ pub(crate) async fn area_suggestions(
             })
         })
         .collect();
-    let response = post(
-        "/areas",
+    let response = ask(
+        Task::Areas,
         json!({
             "preferences": {
                 "budget_min": min,
@@ -460,8 +494,8 @@ pub(crate) async fn chat(_user: Authenticated<User>, request: Request) -> larave
         .iter()
         .map(|turn| json!({ "role": string(turn.get("role")), "content": string(turn.get("content")) }))
         .collect();
-    let response = post(
-        "/chat",
+    let response = ask(
+        Task::Chat,
         json!({ "message": input.get("message"), "history": history, "listing": listing }),
         &["reply"],
     )
@@ -519,8 +553,8 @@ pub(crate) async fn description(
         .filter(|title| !title.is_null())
         .cloned()
         .unwrap_or_else(|| json!("Nhà cho thuê"));
-    let response = post(
-        "/description",
+    let response = ask(
+        Task::Description,
         json!({
             "title": title,
             "type": input.get("type"),
