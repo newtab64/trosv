@@ -1,0 +1,74 @@
+[package]
+name = "trosv-api"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+
+[lib]
+name = "app"
+
+[dependencies]
+hmac = "0.13"
+laravel-rust = { version = "0.1", default-features = false, features = ["database-postgres", "reverb"] }
+laravel-sanctum = { version = "0.1", default-features = false, features = ["postgres"] }
+form_urlencoded = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tokio = { version = "1", features = ["fs", "macros"] }
+tracing = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+future_incompatible = { level = "deny", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "deny", priority = -1 }
+unused = { level = "deny", priority = -1 }
+warnings = { level = "deny", priority = -2 }
+let_underscore_drop = "deny"
+missing_debug_implementations = "deny"
+single_use_lifetimes = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+unreachable_pub = "deny"
+unused_lifetimes = "deny"
+unused_qualifications = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+# No panics, no silent overflow, no silent casts.
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+exit = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+string_slice = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_in_result = "deny"
+unwrap_used = "deny"
+# No forgotten results, no debug output, no unexplained exceptions.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+dbg_macro = "deny"
+let_underscore_must_use = "deny"
+map_err_ignore = "deny"
+print_stderr = "deny"
+print_stdout = "deny"
+shadow_unrelated = "deny"
+# Only the dependencies can fix this one.
+multiple_crate_versions = "allow"
+# Contradicts rustc's `unreachable_pub`, which is on.
+redundant_pub_crate = "allow"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
