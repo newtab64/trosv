@@ -1,9 +1,8 @@
 # CI cho Forgejo Actions, chay local khong can server:
 #   make ci              # tat ca job
-#   make ci JOB=api-rust # mot job
+#   make ci JOB=api # mot job
 # Moi job chay trong Debian 13 va cai cong cu bang apt tu kho chinh thuc. Ngoai le khi ban
-# Debian qua cu: Rust (kho co rustc 1.85, crate can 1.99) dung image rust:*-trixie, Composer
-# (kho co 2.8, composer.lock can 2.9+) tai ban chinh thuc co kiem checksum.
+# Debian qua cu: Rust (kho co rustc 1.85, crate can 1.99) dung image rust:*-trixie.
 # Buoc dau cai git + nodejs vi actions/checkout la action Node (khi chay tren server);
 # `forgejo-runner exec` bo qua checkout va chep thu muc hien tai vao container.
 name: CI
@@ -18,50 +17,6 @@ env:
 jobs:
   api:
     runs-on: debian-latest
-    container: debian:trixie
-    services:
-      postgres:
-        image: postgres:16-trixie
-        env:
-          POSTGRES_DB: rental_test
-          POSTGRES_USER: rental
-          POSTGRES_PASSWORD: rental
-    defaults:
-      run:
-        working-directory: apps/api
-    steps:
-      - working-directory: .
-        run: |
-          apt-get update -q
-          apt-get install -yq --no-install-recommends git nodejs ca-certificates curl unzip \
-            php-cli php-pgsql php-bcmath php-intl php-zip php-gd php-pcov php-xml php-mbstring php-curl
-      # composer.lock needs Composer 2.9+ (its content hash); Debian 13 ships 2.8.
-      - name: Composer (official, checksum verified)
-        working-directory: .
-        run: |
-          base=https://getcomposer.org/download/latest-stable
-          curl -fsSLo /usr/local/bin/composer "$base/composer.phar"
-          echo "$(curl -fsSL "$base/composer.phar.sha256")  /usr/local/bin/composer" | sha256sum -c -
-          chmod +x /usr/local/bin/composer
-      - uses: actions/checkout@v4
-      - run: composer validate --strict
-      - run: composer install --no-interaction --prefer-dist --no-progress
-      - run: ./vendor/bin/pint --test
-      - run: ./vendor/bin/phpstan analyse --no-progress --memory-limit=1G
-      - run: cp .env.example .env && php artisan key:generate --force
-      # Debian 13 ships PHP 8.4; the production image runs 8.3.
-      - run: php artisan test --coverage --min=96
-        env:
-          DB_CONNECTION: pgsql
-          DB_HOST: postgres
-          DB_PORT: 5432
-          DB_DATABASE: rental_test
-          DB_USERNAME: rental
-          DB_PASSWORD: rental
-      - run: composer audit --locked --no-interaction
-
-  api-rust:
-    runs-on: debian-latest
     container: rust:1.99-trixie
     services:
       postgres:
@@ -72,7 +27,7 @@ jobs:
           POSTGRES_PASSWORD: rental
     defaults:
       run:
-        working-directory: apps/api-rust
+        working-directory: apps/api
     env:
       # Tests create their own databases, so the user must be allowed to.
       DATABASE_URL: postgres://rental:rental@postgres:5432/rental_test
@@ -109,30 +64,10 @@ jobs:
       - run: npm audit --omit=dev --audit-level=low
       - run: npm audit --audit-level=high
 
-  ai-service:
-    runs-on: debian-latest
-    container: debian:trixie
-    defaults:
-      run:
-        working-directory: apps/ai-service
-    steps:
-      - working-directory: .
-        run: apt-get update -q && apt-get install -yq --no-install-recommends git nodejs ca-certificates python3-venv
-      - uses: actions/checkout@v4
-      # Debian 13 ships Python 3.13; the production image runs 3.12.
-      - run: python3 -m venv /venv && /venv/bin/pip install -q --no-input -r requirements.txt -r requirements-dev.txt
-      - run: /venv/bin/ruff check .
-      - run: /venv/bin/ruff format --check .
-      - run: /venv/bin/mypy app
-      - run: /venv/bin/pytest
-        env:
-          FAKE_MODE: "true"
-      - run: /venv/bin/pip-audit -r requirements.txt
-
-  # Real browser against the seeded PHP API and the production bundle.
+  # Real browser against the seeded Rust API and the production bundle.
   e2e:
     runs-on: debian-latest
-    container: debian:trixie
+    container: rust:1.99-trixie
     services:
       postgres:
         image: postgres:16-trixie
@@ -141,40 +76,30 @@ jobs:
           POSTGRES_USER: rental
           POSTGRES_PASSWORD: rental
     env:
-      DB_CONNECTION: pgsql
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_DATABASE: rental_e2e
-      DB_USERNAME: rental
-      DB_PASSWORD: rental
-      BROADCAST_CONNECTION: "null"
+      DATABASE_URL: postgres://rental:rental@postgres:5432/rental_e2e
+      DB_CONNECTION: postgres
+      DB_TIME_PRECISION: "0"
+      CACHE_STORE: database
+      # A throwaway key: CI data only.
+      APP_KEY: base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=
+      APP_URL: http://localhost:8000 # image URLs: the API serves /storage itself
+      FRONTEND_URL: http://localhost:3002
+      BROADCAST_CONNECTION: discard
       AUTH_THROTTLE_PER_MINUTE: 1000
       # Debian's chromium instead of the browser Playwright downloads.
       CHROMIUM_PATH: /usr/bin/chromium
     steps:
       - run: |
           apt-get update -q
-          apt-get install -yq --no-install-recommends git nodejs npm ca-certificates curl unzip chromium \
-            fonts-noto-core php-cli php-pgsql php-bcmath php-intl php-zip php-gd php-xml php-mbstring php-curl
-      # composer.lock needs Composer 2.9+ (its content hash); Debian 13 ships 2.8.
-      - name: Composer (official, checksum verified)
-        working-directory: .
-        run: |
-          base=https://getcomposer.org/download/latest-stable
-          curl -fsSLo /usr/local/bin/composer "$base/composer.phar"
-          echo "$(curl -fsSL "$base/composer.phar.sha256")  /usr/local/bin/composer" | sha256sum -c -
-          chmod +x /usr/local/bin/composer
+          apt-get install -yq --no-install-recommends nodejs npm curl chromium fonts-noto-core
       - uses: actions/checkout@v4
       - name: API on :8000
         working-directory: apps/api
         run: |
-          composer install --no-interaction --prefer-dist --no-progress
-          cp .env.example .env
-          php artisan key:generate --force
-          php artisan storage:link
-          php artisan migrate:fresh --seed --force
-          PHP_CLI_SERVER_WORKERS=4 FRONTEND_URL=http://localhost:3002 nohup php artisan serve \
-            --host=127.0.0.1 --port=8000 --no-reload > /tmp/api.log 2>&1 &
+          cargo build --locked
+          ./target/debug/trosv-api migrate --force
+          ./target/debug/trosv-api db:seed --force
+          SERVER_HOST=127.0.0.1 SERVER_PORT=8000 nohup ./target/debug/trosv-api serve > /tmp/api.log 2>&1 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8000/api/cities > /dev/null && break
             [ "$i" = 30 ] && { cat /tmp/api.log; exit 1; }
@@ -184,7 +109,7 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci
-          npm run build
+          VITE_API_URL=http://localhost:8000/api npm run build
           nohup npx vite preview --host 127.0.0.1 --port 3002 > /tmp/web.log 2>&1 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:3002/ > /dev/null && break
@@ -196,8 +121,7 @@ jobs:
         env:
           E2E_BASE_URL: http://localhost:3002
       - if: failure()
-        run: |
-          cat /tmp/api.log /tmp/web.log apps/api/storage/logs/laravel.log || true
+        run: cat /tmp/api.log /tmp/web.log || true
 
   infra:
     runs-on: debian-latest
@@ -210,24 +134,12 @@ jobs:
       - run: shellcheck --severity=warning scripts/*.sh infra/backup/*.sh infra/deploy/deploy.sh
       - run: bash infra/backup/prune-test.sh
 
-  # The real docker compose stack, once with the PHP backend and once with Rust.
+  # The real docker compose stack (nginx, Rust backend, Reverb, scheduler).
   # Runs on the host: it needs the Docker daemon.
   stack:
     runs-on: host
-    strategy:
-      fail-fast: false
-      max-parallel: 1 # both stacks publish the same ports
-      matrix:
-        include:
-          - backend: php
-            files: docker-compose.yml
-            workers: queue scheduler
-          - backend: rust
-            files: docker-compose.yml:docker-compose.rust.yml
-            workers: scheduler
     env:
-      COMPOSE_FILE: ${{ matrix.files }}
-      COMPOSE_PROJECT_NAME: trosv-ci-${{ matrix.backend }}
+      COMPOSE_PROJECT_NAME: trosv-ci
       REVERB_APP_KEY: ci-key
     steps:
       - uses: actions/checkout@v4
@@ -240,7 +152,7 @@ jobs:
             echo "REVERB_APP_SECRET=ci-secret"
             echo "SEED_ON_BOOT=1"
           } > .env
-      - run: docker compose up -d --build db backend reverb ${{ matrix.workers }} frontend
+      - run: docker compose up -d --build db backend reverb scheduler frontend
       - name: Wait until healthy
         run: |
           set -euo pipefail
@@ -257,12 +169,12 @@ jobs:
       - name: Workers started cleanly
         run: |
           set -euo pipefail
-          for service in ${{ matrix.workers }}; do
+          for service in scheduler; do
             state="$(docker inspect -f '{{.State.Status}}' "$(docker compose ps -q "$service")")"
             echo "$service: $state"
             [ "$state" = running ]
           done
-          ! docker compose logs --no-color ${{ matrix.workers }} | grep -Ei 'error|exception|fatal'
+          ! docker compose logs --no-color scheduler | grep -Ei 'error|exception|fatal'
       - if: failure()
         run: docker compose ps -a && docker compose logs --no-color --tail 200
       - if: always()

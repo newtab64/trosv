@@ -19,12 +19,11 @@ Phản hồi trong vòng **72 giờ**; cam kết không truy cứu người báo
 
 ## Phạm vi
 
-- Backend API (Laravel): xác thực Sanctum, tin đăng, hội thoại, AI proxy
+- Backend API (Laravel Rust): xác thực Sanctum, tin đăng, hội thoại, AI
 - Frontend SPA (React/Vite)
 - Cấu hình Docker / Reverb / Caddy trong repo này
 
-Ngoài phạm vi: dịch vụ AI chạy riêng (`AI_URL`), hạ tầng máy chủ bên ngoài
-repo.
+Ngoài phạm vi: Gemini API của Google, hạ tầng máy chủ bên ngoài repo.
 
 ## Biện pháp hiện có
 
@@ -32,11 +31,11 @@ repo.
   `X-Frame-Options`, CSP **enforcing** chọn theo loại response - nghiêm
   `default-src 'none'; frame-ancestors 'none'` cho JSON/binary (toàn bộ
   API), policy riêng cho trang HTML duy nhất
-  (`apps/api/app/Http/Middleware/SecurityHeaders.php`).
+  (`apps/api/src/shared/middleware.rs`).
 - Production fail-fast: backend từ chối phục vụ HTTP khi `APP_DEBUG=true`
   hoặc thiếu `APP_KEY`
-  (`apps/api/app/Http/Middleware/EnsureProductionConfig.php` - console và
-  composer vẫn chạy bình thường để CI/deploy không vỡ).
+  (`apps/api/src/shared/middleware.rs` - lệnh console như migrate vẫn chạy
+  bình thường để CI/deploy không vỡ).
 - Token Sanctum hết hạn sau 30 ngày (`SANCTUM_TOKEN_TTL_MINUTES`).
 - Extension ảnh tin đăng suy từ nội dung đã xác thực, không tin tên file
   client gửi lên.

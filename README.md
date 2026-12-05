@@ -21,15 +21,14 @@ trợ lý chat).
 
 ```mermaid
 graph LR
-    FE["Frontend (React SPA)"] -->|"JSON + Bearer token"| BE["Backend: Laravel API"]
+    FE["Frontend (React SPA)"] -->|"JSON + Bearer token"| BE["Backend: Laravel Rust API"]
     BE --> DB[(PostgreSQL)]
-    BE -->|JSON| AI["AI service: FastAPI"]
+    BE -.->|"khi FAKE_MODE=false"| AI["Gemini API"]
 ```
 
-- Frontend chỉ gọi Backend. Backend proxy sang AI service.
-- AI service không chạm database, không cần LLM key khi chạy demo
-  (`FAKE_MODE=true` trả dữ liệu mẫu đúng hợp đồng; backend tự trả 503
-  lịch sự khi AI chết).
+- Frontend chỉ gọi Backend. AI chạy ngay trong backend.
+- Không cần LLM key khi chạy demo: `FAKE_MODE=true` trả lời bằng luật cố định.
+  Khi bật Gemini mà Gemini lỗi, backend tự quay về luật cố định.
 
 ## Chạy trên máy
 
@@ -45,10 +44,9 @@ make up                 # khởi động container (hoặc COMPOSE="docker compo
 |---|---|
 | Web | http://localhost:3000 |
 | API | http://localhost:3000/api (same-origin) hoặc :8000/api |
-| AI service (tùy chọn) | `docker compose --profile ai up -d` → :8001/docs |
 
 Dữ liệu demo: đặt `SEED_ON_BOOT=1` trong `.env`, hoặc chạy tay
-`docker compose exec backend php artisan migrate:fresh --seed --force`.
+`docker compose exec backend trosv-api migrate:fresh --seed --force`.
 Tài khoản demo (mật khẩu `password`): `student1@email.com` (sinh viên),
 `landlord1@email.com` (chủ nhà).
 
@@ -69,15 +67,16 @@ make help               # xem tất cả các target hỗ trợ
 > ```
 > *Makefile cố tình không cung cấp target này để tránh rủi ro vô tình xóa mất dữ liệu.*
 
-Chạy không Docker (PHP + Node trực tiếp): `bash infra/deploy/deploy.sh` (lần sau thêm
+Chạy không Docker (Rust + Node trực tiếp): `bash infra/deploy/deploy.sh` (lần sau thêm
 `--quick` để giữ DB).
 
 ## Kiểm thử
 
 | Lệnh | Phạm vi |
 |---|---|
-| `php artisan test` (trong thư mục `apps/api/`) | 210+ Feature test, gồm ma trận phân quyền |
-| `./vendor/bin/pint --test` | Code style backend |
+| `make test-api` (`cargo test` trong `apps/api/`) | Test API, gồm phân quyền, tin nhắn, AI |
+| `make lint-api` | rustfmt + clippy strict (0 cảnh báo) |
+| `make ci` | Toàn bộ CI chạy local bằng Forgejo runner (Debian) |
 | `npm run lint && npm run build` (thư mục `apps/web/`) | ESLint + kiểm CSS + TypeScript strict + build |
 | `npx playwright test` (thư mục `apps/web/`) | E2E trình duyệt thật, cần API :8000 + web :3002 |
 | `bash scripts/e2e-smoke.sh` | Smoke mọi API theo luồng người dùng, AI tắt vẫn xanh |
@@ -118,15 +117,14 @@ Merge vào `stable` khi xanh là tự động deploy.
 ```
 trosv/
 ├── Makefile             # Quản lý và kiểm tra nhanh (help, up, down, check, smoke, ...)
-├── docker-compose.yml   # DB + backend + frontend + reverb + queue + scheduler
-│                        # (+ caddy khi profile tls, + ai-service khi profile ai)
+├── docker-compose.yml   # DB + backend + frontend + reverb + scheduler
+│                        # (+ caddy khi profile tls)
 ├── .env.example
 ├── CONTRIBUTING.md      # Quy ước đóng góp, nhánh git, commit style
 ├── docs/                # contracts/, architecture/, reports/, runbooks/, ONBOARDING.md
 ├── infra/               # docker/ (Caddyfile), deploy/ (deploy.sh), backup/ (backup.sh, RESTORE.md)
 ├── scripts/             # công cụ nợ kỹ thuật & dev helpers
 └── apps/
-    ├── api/             # Laravel API (PHP 8.3, PostgreSQL 16, Sanctum, Reverb)
-    ├── web/             # React 18 SPA (TypeScript strict, Vite, Tailwind CSS v4, Radix UI, Leaflet)
-    └── ai-service/      # FastAPI (stub FAKE_MODE)
+    ├── api/             # Laravel Rust API (PostgreSQL 16, Sanctum, Reverb, AI Gemini)
+    └── web/             # React 18 SPA (TypeScript strict, Vite, Tailwind CSS v4, Radix UI, Leaflet)
 ```

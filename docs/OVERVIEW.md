@@ -14,15 +14,14 @@ Landlords post and manage listings and reply to students.
 ## 1. Big picture
 
 ```
-Browser (React SPA)  ──JSON + Bearer token──▶  Laravel API  ──▶  PostgreSQL
+Browser (React SPA)  ──JSON + Bearer token──▶  API (Laravel Rust)  ──▶  PostgreSQL
         │                                          │
         └──── WebSocket (Reverb) ◀── events ───────┤
-                                                   └──JSON──▶  AI service (FastAPI)
+                                                   └──(FAKE_MODE=false)──▶  Gemini API
 ```
 
-- The browser only talks to the API (and to Reverb for live chat). The API calls
-  the AI service on the browser's behalf and answers 503 politely if it is down
-  (ADR 0002).
+- The browser only talks to the API (and to Reverb for live chat). AI runs inside
+  the API; with Gemini off or failing it answers with fixed rules (ADR 0004).
 - Login uses a Sanctum bearer token kept in `localStorage` (ADR 0001).
 - Two roles: `student` and `landlord`. Routes are guarded by `role:` middleware.
 
@@ -33,12 +32,10 @@ Browser (React SPA)  ──JSON + Bearer token──▶  Laravel API  ──▶ 
 | Web (Vite dev, hot reload) | http://localhost:3001 (`cd apps/web && npm run dev`) |
 | Web (Docker, production build, serves `/storage`) | http://localhost:3000 |
 | API | http://localhost:8000/api |
-| AI service (loopback only, not exposed to the network) | http://localhost:8001 |
 | Reverb websocket | `:8080` |
 
-`make up` starts the Docker stack (db, backend, frontend, reverb, queue,
-scheduler). The AI service is behind a profile: `docker compose --profile ai up -d`.
-It runs in `FAKE_MODE` by default (rule-based, no API key). The root `.env` needs
+`make up` starts the Docker stack (db, backend, frontend, reverb, scheduler).
+AI runs in `FAKE_MODE` by default (rule-based, no API key). The root `.env` needs
 `APP_KEY` and the `REVERB_*` values (see `.env.example`); `SEED_ON_BOOT=1` loads
 demo data.
 
@@ -48,9 +45,10 @@ Demo accounts, password `password`: `student1`…`student10@email.com` and
 
 ## 3. Backend (`apps/api`)
 
-Laravel 12, PHP 8.3, PostgreSQL, Sanctum, Reverb. Tests with Pest/PHPUnit
-(`make test-api`); style with Pint. `composer audit` runs in CI, so a newly
-published advisory can turn CI red without any code change.
+[Laravel Rust](https://github.com/laravel/rust) 0.1 (beta; Axum + sqlx), PostgreSQL,
+Sanctum, Reverb. Tests with `cargo test` (`make test-api`); rustfmt and clippy with the
+strictest lints in `Cargo.toml`, zero warnings (`make lint-api`). Ported from the former
+PHP API (git history before 2026-12): same endpoints and JSON shapes.
 
 | Area | Endpoints (all under `/api`) |
 |---|---|
@@ -60,7 +58,7 @@ published advisory can turn CI red without any code change.
 | Landlord | `GET /my/listings`; `POST/PUT/DELETE /listings`; image upload and delete |
 | Student | favorites `GET/PUT/DELETE /favorites…`; `GET /users/{id}` (public profile) |
 | Messaging | conversations, messages, read, delete, reactions (see below) |
-| AI (proxied) | `POST /ai/roommates`, `/price-advice`, `/area-suggestions`, `/chat`, `/description` |
+| AI (in-process) | `POST /ai/roommates`, `/price-advice`, `/area-suggestions`, `/chat`, `/description` |
 
 Messaging rules worth knowing:
 
@@ -73,56 +71,38 @@ Messaging rules worth knowing:
 - Realtime: events `MessageSent`, `MessageSeen`, `MessageReacted`,
   `MessageDeleted` on the private channel `conversation.{id}`. Broadcast failures
   are swallowed so a chat message never fails because of the socket.
-- Code is organised by domain module under `app/Modules/<Module>` (see
-  "Backend layout" below).
+- Code is organised by domain module under `src/modules/` (see "Backend layout" below).
 
-Infrastructure: the `backend` container serves the API with FrankenPHP (Caddy +
-PHP, config in `apps/api/docker/`), not `php artisan serve`; the same image runs
-`reverb`, `queue` and `scheduler`, all as `www-data`. `queue` and `scheduler` wait for
-a healthy `backend` (migrations done). A `queue` container runs `queue:work`. A
-`scheduler` container runs `schedule:run` every minute, but **no tasks are scheduled yet**.
-`php artisan serve` is for local development only.
+Infrastructure: one image (`apps/api/Dockerfile`, Debian slim, user `trosv`) runs
+`backend` (`trosv-api serve`), `reverb` (`reverb:start`) and `scheduler` (`schedule:work`,
+prunes expired tokens daily). There is no queue worker: broadcasts are sent right away.
+The binary reads `storage/` and `database/seeders/` relative to its working directory.
 
 ### Backend layout
 
-`app/` holds domain modules plus a small shared kernel. A module owns its
-models, controllers, requests, resources, policies, events, services and its own
-route file; nothing is split by file type across the whole app.
+`src/modules/` holds one module per domain, `src/shared/` the cross-cutting code.
 
 | Module | Owns |
 |---|---|
-| `Modules/Auth` | `User`, register/login/profile, public student profile |
-| `Modules/Reference` | `City`, `Ward`, `School`, `Amenity` and their read endpoints |
-| `Modules/Listing` | `Listing`, `ListingImage`, `Review`, browse/detail, landlord CRUD, `ListingPolicy`, filter and image services |
-| `Modules/Favorite` | student favorites endpoints |
-| `Modules/Messaging` | `Conversation`, `Message`, policies, realtime events, attachments, `ConversationService` |
-| `Modules/Ai` | AI proxy endpoints, `AiClient`, recommenders, `AiUnavailableException` |
-| `Shared` | base `Controller`, `AuthorizesResources`, middleware (`role`, `throttle.api`, security headers, request id, production guard), `Support` (`Geo`, `GeoQuery`, `StoragePath`), `HealthController` |
+| `auth` | `User`, register/login/profile, public student profile |
+| `reference` | cities, wards, schools, amenities |
+| `listing/` | browse/search, detail, landlord CRUD, images, reviews |
+| `favorite` | student favorites |
+| `messaging/` | conversations, messages, attachments, reactions, unsend, channels |
+| `ai/` | AI endpoints (`mod.rs`), local rule-based answers (`local.rs`), Gemini REST (`gemini.rs`) |
+| `shared/` | errors, input, validation, middleware (security headers, throttle, production guard), SQL helpers |
 
-Conventions:
+Conventions: routes in `src/routes.rs`; migrations and seeders in `database/`; API tests
+in `tests/api/` (one file per module), run against a copy of `DATABASE_URL` with each
+test's writes rolled back.
 
-- Routes: `routes/api.php` only holds `/health` and loads every
-  `app/Modules/*/routes.php`; a module's web routes live in `web.php` beside it.
-- Models point at their factory and policy with `#[UseFactory]` / `#[UsePolicy]`
-  because Laravel's name-based discovery only works for `App\Models`.
-- Tests mirror the modules: `tests/Feature/<Module>/`. Cross-cutting tests
-  (authorization matrix, security headers, config guard) are in `tests/Feature/Shared`.
-- Migrations, factories and seeders stay in `database/` (one global history).
+## 4. AI (`apps/api/src/modules/ai`)
 
-## 4. AI service (`apps/ai-service`)
-
-FastAPI with `POST /roommates`, `/areas`, `/price-advice`, `/description`,
-`/chat` and `GET /health`. No database. `FAKE_MODE=true` returns rule-based
-answers in the contract's shape; `false` needs `GEMINI_API_KEY` or `LLM_API_KEY`.
-Contract: `docs/contracts/AI_CONTRACT.md`.
-
-Layout (same feature idea as the other apps): `app/features/<name>/` for
-`roommates`, `price_advice`, `areas`, `chat`, `description` and `health`. Each
-feature has `router.py` (endpoint), `schemas.py` (request model),
-`heuristics.py` (rule-based answer used in `FAKE_MODE`) and `gemini.py` (LLM
-call). `app/shared/` holds the Gemini client, the `guard_fake` 503 guard,
-`BaseReq` and `int_or`. `app/main.py` mounts the routers and owns `FAKE_MODE`
-(tests flip it there).
+Five endpoints: roommates, price advice, area suggestions, chat, description.
+`FAKE_MODE=true` (default) answers with fixed rules; `FAKE_MODE=false` plus
+`GEMINI_API_KEY` (or `LLM_API_KEY`) calls Gemini, and falls back to the rules when
+Gemini fails. Scores, verdicts and price ranges always come from the rules; Gemini
+only writes the text. `resources/knowledge.md` grounds the chatbot.
 
 ## 5. Frontend (`apps/web`)
 
@@ -246,30 +226,24 @@ add a feature that imports back into one that already imports it.
   `:8000` and the web app on `:3001`; no retries, a flaky test is a bug). Specs
   in `e2e/design/` mock the messaging API so they never write to the demo
   database; `e2e/design/helpers.ts` has `loginAs`.
-- Backend: Pint, PHPStan/Larastan at level `max` (`apps/api/phpstan.neon`; the
-  remaining debt (87 findings, down from 382) is frozen in `phpstan-baseline.neon`, so any NEW finding fails;
-  shrink the baseline, never grow it), and PHPUnit configured to fail on
-  warnings, notices, deprecations, risky tests and stray output.
+- Backend: rustfmt, clippy with `all`, `pedantic`, `nursery`, `cargo` and no
+  unwrap/expect/panic/indexing/`as` (zero warnings), `cargo test`.
 - Debt ratchets: `eslint.config.js` caps complexity (12) and function length (120)
   for new code and freezes the files that already exceed them at today's worst value
-  (lower the number when you refactor, never raise it); a PR may not grow
-  `phpstan-baseline.neon`. The plan is in `docs/reports/TECH-DEBT-AUDIT-2026-11.md`.
-- AI service: Ruff (lint + format), mypy `--strict`, pytest with every warning
-  turned into an error, `pip-audit`.
+  (lower the number when you refactor, never raise it). The plan is in `docs/reports/TECH-DEBT-AUDIT-2026-11.md`.
 - CI is zero-tolerance and split by area. `ci.yml` only decides what runs (path
   filters on PRs; pushes and the merge queue run everything) and gates the
-  result; the work lives in reusable workflows `_api.yml` (Pint, PHPStan max,
-  PHPUnit with a pcov coverage floor, composer audit), `_web.yml` (ESLint, Prettier, tsc, Vitest unit tests with a coverage floor, knip dead-code check, a build that
-  fails on warnings, `npm audit`), `_ai.yml` (Ruff, mypy, pytest, pip-audit),
+  result; the work lives in reusable workflows `_api.yml` (rustfmt, clippy
+  zero warnings, `cargo test`), `_web.yml` (ESLint, Prettier, tsc, Vitest unit tests with a coverage floor, knip dead-code check, a build that
+  fails on warnings, `npm audit`),
   `_infra.yml` (actionlint, hadolint, shellcheck, `compose config`, image
   builds), `_e2e.yml` (Playwright against the bundle `_web` built, shared as
   an artifact) and `_stack.yml` (starts the real docker compose stack, the thing
   that ships, and runs `scripts/stack-smoke.py` against it: uploads through nginx,
   `/storage`, signed attachments, size limits, and a chat message delivered over
-  Reverb; then checks queue/scheduler started without errors; run it locally with
+  Reverb; then checks the scheduler started without errors; run it locally with
   `make smoke-stack`). Setup is shared through local composite actions in
-  `.github/actions/` (PHP, Node, Python; Composer, npm, pip and Playwright
-  caches). `ci-ok` is the one check to require in branch protection (skipped
+  `.github/actions/` (Node; npm and Playwright caches). `ci-ok` is the one check to require in branch protection (skipped
   areas are fine, failed or cancelled ones are not). Also `secrets` (gitleaks),
   `codeql.yml` (SAST, weekly too) and `dependency-review.yml` (PRs; enforced once
   the dependency graph is on and the repo variable `DEPENDENCY_GRAPH=true` is
@@ -278,15 +252,11 @@ add a feature that imports back into one that already imports it.
   a CI-green tip of `stable`, smoke-tests it, and rolls back to the previous
   commit if the smoke test fails.
 - Coverage floors are ratchets, set just under the measured value: web unit tests
-  (`vite.config.ts`, `npm run test:coverage`: lines 33%) and API (`_api.yml`,
-  `php artisan test --coverage --min=96`: measured 97.1%). Raise them when coverage
+  (`vite.config.ts`, `npm run test:coverage`: lines 33%). Raise them when coverage
   rises; never lower them. Web unit coverage excludes the Playwright suite, which
   covers the UI separately.
-- Regenerate `apps/api/composer.lock` with the same Composer CI uses (latest 2.x), not an
-  older system one. `composer.json` has a `config.policy` section that only newer Composers
-  hash, so a lock written by e.g. 2.8 fails CI's `composer validate --strict`. Without a local
-  PHP 8.3 + current Composer: `docker run --rm -u $(id -u):$(id -g) -e COMPOSER_HOME=/tmp
-  -v "$PWD/apps/api:/app" -w /app composer:2 update` (or `update --lock` to refresh the hash only).
+- The same checks run locally, in Debian containers, with `make ci` (Forgejo runner,
+  `.forgejo/workflows/ci.yml`); GitHub does not run that file.
 - Known gotchas: seed photos are served from the Docker web container on `:3000`
   (`e2e/listings/images.spec.ts` fails without it).
 
@@ -301,4 +271,4 @@ add a feature that imports back into one that already imports it.
 
 `README.md` (setup), `docs/ONBOARDING.md`, `docs/contracts/` (API, AI, ERD),
 `docs/architecture/` (ADRs), `docs/runbooks/` (deploy, demo, rollback),
-`apps/web/README.md`, `apps/ai-service/README.md`.
+`apps/api/README.md`, `apps/web/README.md`.

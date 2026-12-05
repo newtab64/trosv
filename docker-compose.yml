@@ -15,14 +15,14 @@
 #     docker compose --profile tls up -d --build
 #     -> https://$DOMAIN (80 -> 301 HTTPS), WebSocket wss://$DOMAIN/app/*
 #
-#   AI service (stub FAKE_MODE, khong can LLM key):
-#     docker compose --profile ai up -d
+#   AI chay ngay trong backend Rust: FAKE_MODE=true (mac dinh) tra loi bang
+#   luat co dinh; FAKE_MODE=false + GEMINI_API_KEY de dung Gemini.
 #
 # Production-tier defaults (bat ke profile):
 #   * restart: unless-stopped + log rotation (10MB x 3) tren moi service
 #   * healthcheck moi service (curl tren Debian trixie - khong co wget)
 #   * conection DB noi bo mang compose, khong publish 5432 ra host
-#   * queue + scheduler chay rieng; storage upload nam trong volume
+#   * scheduler chay rieng; storage upload nam trong volume
 #   * APP_ENV/APP_DEBUG/APP_KEY bat buoc tu .env - khong co gia tri mac
 #     dinh an toan gia: thieu la compose TU CHOI chay (fail-fast thay vi
 #     boot voi cau hinh yeu). Backend con tu choi serve neu APP_DEBUG=true.
@@ -30,9 +30,9 @@
 #     vao qua Caddy (80/443), TRUSTED_PROXIES de rate-limit thay IP that.
 #
 # Tao APP_KEY khong can PHP tren may:
-#   echo "APP_KEY=$(docker run --rm php:8.3-cli php -r 'echo "base64:".base64_encode(random_bytes(32));')" >> .env
+#   echo "APP_KEY=base64:$(openssl rand -base64 32)" >> .env
 #
-# REVERB key dong bo: root .env va apps/api/.env phai cung REVERB_APP_*.
+# REVERB_APP_* trong .env dung chung cho backend, reverb va bundle frontend.
 # ============================================================
 
 name: trosv
@@ -49,13 +49,15 @@ x-backend-env: &backend-env
   # Bat buoc: khong co gia tri mac dinh an toan (fail-fast neu thieu).
   APP_KEY: ${APP_KEY:?Set APP_KEY=base64:... trong .env}
   APP_URL: ${FRONTEND_URL:-http://localhost:3000}
-  DB_CONNECTION: pgsql
-  DB_HOST: db
-  DB_PORT: 5432
-  DB_DATABASE: rental
-  DB_USERNAME: rental
-  DB_PASSWORD: ${DB_PASSWORD:-rental}
-  AI_URL: http://ai-service:8001
+  DATABASE_URL: postgres://rental:${DB_PASSWORD:-rental}@db:5432/rental
+  DB_CONNECTION: postgres
+  DB_TIME_PRECISION: "0"
+  CACHE_STORE: database
+  # AI trong backend: chi FAKE_MODE=false moi goi Gemini (can GEMINI_API_KEY).
+  FAKE_MODE: ${FAKE_MODE:-true}
+  GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+  LLM_API_KEY: ${LLM_API_KEY:-}
+  GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
   # Origin ma browser dang dung - bat buoc khai bao dung trong .env cho
   # production (CORS + cookie context). Local dev lay mac dinh ben duoi.
   FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
@@ -96,19 +98,14 @@ services:
     build: ./apps/api
     restart: unless-stopped
     logging: *default-logging
-    env_file:
-      - path: ./apps/api/.env
-        required: false # bo sung bien phu (khong ghi de block ben duoi)
-    # migrate luon chay (idempotent, seeder idempotent nen SEED_ON_BOOT=1
-    # chi don gian chay them db:seed - an toan reboot bat ky luc nao).
-    # Fail-fast neu volume storage khong ghi duoc (vd. volume cu do root tao truoc khi
-    # image chuyen sang www-data): neu khong, upload "thanh cong" nhung file mat.
+    # migrate luon chay (idempotent); SEED_ON_BOOT=1 chay them db:seed (seeder idempotent).
+    # Fail-fast neu volume storage khong ghi duoc (vd. volume cu do image PHP tao, chu www-data):
+    # neu khong, upload "thanh cong" nhung file mat.
     command: >
-      sh -c "[ -w storage/app ] || { echo 'LOI: storage/app khong ghi duoc boi www-data. Chay: docker compose run --rm --no-deps --user root --entrypoint chown backend -R www-data:www-data /var/www/html/storage/app' >&2; exit 1; }
-      && php artisan migrate --force
-      && if [ \"$$SEED_ON_BOOT\" = \"1\" ]; then php artisan db:seed --force; fi
-      && php artisan storage:link --relative --force || true
-      && exec frankenphp run --config /etc/frankenphp/Caddyfile --adapter caddyfile"
+      sh -c "[ -w storage/app ] || { echo 'LOI: storage/app khong ghi duoc boi user trosv. Chay: docker compose run --rm --no-deps --user root backend chown -R trosv:trosv /app/storage/app' >&2; exit 1; }
+      && trosv-api migrate --force
+      && if [ \"$$SEED_ON_BOOT\" = \"1\" ]; then trosv-api db:seed --force; fi
+      && exec trosv-api serve"
     environment:
       <<: *backend-env
       SEED_ON_BOOT: ${SEED_ON_BOOT:-0}
@@ -117,60 +114,30 @@ services:
       # :8000 voi X-Forwarded-For gia se vuot rate-limit theo IP. Browser di qua nginx/Caddy.
       - "127.0.0.1:${API_PORT:-8000}:8000"
     volumes:
-      - trosv-storage:/var/www/html/storage/app # uploads song sot khi recreate
+      - trosv-storage:/app/storage/app # uploads song sot khi recreate
     healthcheck:
       # /api/health chay ca request lifecycle; DB die => 500 => unhealthy.
       test: ["CMD-SHELL", "curl -sf http://127.0.0.1:8000/api/health >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 5
-      start_period: 40s
-    depends_on:
-      db:
-        condition: service_healthy
-
-  backend-test:
-    profiles: [test]
-    build:
-      context: ./apps/api
-      args:
-        COMPOSER_FLAGS: ""
-    logging: *default-logging
-    env_file:
-      - path: ./apps/api/.env
-        required: false
-    environment:
-      <<: *backend-env
-      APP_ENV: testing
-      APP_DEBUG: "true"
-      DB_DATABASE: rental_test
-      CACHE_STORE: array
-      BCRYPT_ROUNDS: 4
-      TRUSTED_PROXIES: ""
-      BROADCAST_CONNECTION: "null"
-    entrypoint: ["sh", "-c", "touch /var/www/html/.env && exec docker-php-entrypoint \"$$@\"", "--"]
-    volumes:
-      - ./apps/api/tests:/var/www/html/tests:ro
+      start_period: 10s
     depends_on:
       db:
         condition: service_healthy
 
   reverb:
     build: ./apps/api
-    command: php artisan reverb:start --host=0.0.0.0 --port=8080
+    command: trosv-api reverb:start --host 0.0.0.0 --port 8080
     restart: unless-stopped
     logging: *default-logging
-    env_file:
-      - path: ./apps/api/.env
-        required: false
     environment: *backend-env
     ports:
       - "${REVERB_PORT:-8080}:8080" # TLS mode: wss qua Caddy, port nay chi cho local
     healthcheck:
-      # Reverb khong phuc vu HTTP thong thuong - chi kiem tra TCP lang nghe
-      # (curl se treo cho den timeout => unhealthy gia). $$ de escape khoi
-      # compose interpolation.
-      test: ["CMD-SHELL", "php -r '$$c=@fsockopen(\"127.0.0.1\",8080,$$e,$$m,3);exit($$c?0:1);'"]
+      # Reverb khong phuc vu HTTP thong thuong - chi kiem tra cong TCP bang bash
+      # (curl se treo cho den timeout => unhealthy gia).
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/8080"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -178,31 +145,12 @@ services:
     depends_on:
       - backend
 
-  queue:
-    build: ./apps/api
-    command: php artisan queue:work --tries=3 --timeout=30
-    restart: unless-stopped
-    logging: *default-logging
-    env_file:
-      - path: ./apps/api/.env
-        required: false
-    environment: *backend-env
-    # Cho backend healthy (da migrate xong): neu khong, lan khoi dong dau worker
-    # chay khi bang cache/jobs chua ton tai.
-    depends_on:
-      db:
-        condition: service_healthy
-      backend:
-        condition: service_healthy
-
+  # Broadcast gui ngay (send_now): khong co job queue nen khong can worker queue.
   scheduler:
     build: ./apps/api
-    command: sh -c "while true; do php artisan schedule:run; sleep 60; done"
+    command: trosv-api schedule:work
     restart: unless-stopped
     logging: *default-logging
-    env_file:
-      - path: ./apps/api/.env
-        required: false
     environment: *backend-env
     # Cho backend healthy (da migrate xong): neu khong, lan khoi dong dau worker
     # chay khi bang cache/jobs chua ton tai.
@@ -266,44 +214,6 @@ services:
       - frontend
       - backend
       - reverb
-
-  ai-service:
-    # AI service (docs/contracts/AI_CONTRACT.md). Stub FAKE_MODE du file - chi duoc goi boi
-    # backend, khong co DB. Neu AI chet, backend tu tra 503 lich su.
-    build: ./apps/ai-service
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8001
-    restart: unless-stopped
-    logging: *default-logging
-    environment:
-      FAKE_MODE: ${FAKE_MODE:-true}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
-      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
-    ports:
-      # Chi bind loopback: backend goi qua mang compose (AI_URL), khong publish ra host
-      # (endpoint khong co xac thuc, dung API key that => ai cung goi duoc).
-      - "127.0.0.1:8001:8001"
-    healthcheck:
-      # Image python slim khong co curl - dung urllib (non-2xx/raise => exit 1).
-      test: ["CMD-SHELL", "python3 -c 'import urllib.request; urllib.request.urlopen(\"http://127.0.0.1:8001/health\", timeout=3)'"]
-      interval: 15s
-      timeout: 3s
-      retries: 5
-      start_period: 15s
-    profiles: [ai]
-
-  ai-service-test:
-    profiles: [test]
-    build:
-      context: ./apps/ai-service
-      args:
-        INSTALL_DEV: "true"
-    logging: *default-logging
-    environment:
-      FAKE_MODE: "true"
-      PYTHONPATH: /app
-    volumes:
-      - ./apps/ai-service/tests:/app/tests:ro
 
 volumes:
   pgdata:

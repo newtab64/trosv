@@ -26,12 +26,14 @@ desktop.ini
 *.log
 .phpunit.result.cache
 .phpunit.cache/
+# Rust build output; also here because forgejo-runner exec ignores nested .gitignore files
+target/
 
-# ===== Dependencies (apps/api, apps/web, apps/ai-service) =====
+# ===== Dependencies =====
 node_modules/
 vendor/
 
-# ===== Python (apps/ai-service) =====
+# ===== Python (scripts/) =====
 __pycache__/
 *.py[cod]
 .venv/
@@ -42,7 +44,7 @@ venv/
 dist/
 build/
 
-# ===== Laravel runtime (apps/api/storage) =====
+# ===== Laravel runtime (storage/) =====
 storage/app/private/*
 storage/app/public/*
 storage/framework/cache/data/*

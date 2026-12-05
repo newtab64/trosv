@@ -22,8 +22,8 @@ tin cậy. Chưa có miền? DuckDNS miễn phí (`yourname.duckdns.org`).
 
 ## 0. Yêu cầu (Debian)
 
-- Debian 12/13, 2 GB RAM là đủ (stack: PostgreSQL + PHP + nginx + Caddy +
-  Reverb + queue).
+- Debian 12/13, 2 GB RAM là đủ (stack: PostgreSQL + API Rust + nginx + Caddy +
+  Reverb).
 - Docker Engine + plugin compose (cách nhanh nhất, nếu chưa có):
 
   ```bash
@@ -72,10 +72,10 @@ REVERB_APP_SECRET=...
 SEED_ON_BOOT=1                # CHỈ cho demo; production dữ liệu thật: 0
 ```
 
-Sinh `APP_KEY` (không cần PHP trên máy chủ):
+Sinh `APP_KEY`:
 
 ```bash
-echo "APP_KEY=$(docker run --rm php:8.3-cli php -r 'echo "base64:".base64_encode(random_bytes(32));')" >> .env
+echo "APP_KEY=base64:$(openssl rand -base64 32)" >> .env
 chmod 600 .env
 ```
 
@@ -136,7 +136,7 @@ docker compose ps                        # trạng thái
 docker compose logs -f backend reverb    # log trực tiếp
 docker compose --profile tls up -d --build   # sau khi sửa code/.env
 docker compose --profile tls restart caddy   # đổi DOMAIN (Caddyfile mount, không bake)
-docker compose exec backend php artisan migrate:fresh --seed --force  # CHỈ demo
+docker compose exec backend trosv-api migrate:fresh --seed --force  # CHỈ demo
 docker compose down                      # dừng, GIỮ dữ liệu
 docker compose down -v                   # XÓA pgdata + uploads - cẩn trọng
 ```
@@ -171,11 +171,11 @@ Restore drill + quy trình: `infra/backup/RESTORE.md`. Rollback code:
 - **Ảnh biến mất sau `down`** - uploads nằm trong volume `trosv-storage`;
   `down -v` xóa nó. Chỉ `down` là giữ.
 - **Backend restart liên tục, log có `LOI: storage/app khong ghi duoc`** - volume
-  `trosv-storage` do image cũ (chạy root) tạo, image hiện tại chạy `www-data`.
+  `trosv-storage` do image cũ (PHP, `www-data`) tạo, image hiện tại chạy user `trosv`.
   Chạy một lần rồi `up -d backend`:
-  `docker compose run --rm --no-deps --user root --entrypoint chown backend -R www-data:www-data /var/www/html/storage/app`.
+  `docker compose run --rm --no-deps --user root backend chown -R trosv:trosv /app/storage/app`.
   Backend cố ý từ chối khởi động thay vì để upload "thành công" nhưng mất file.
 - **Upload > 1 MB trả 413** - giới hạn nằm ở nginx (`client_max_body_size 26m` trong
   `apps/web/nginx.conf.template`) và backend (`request_body max_size 26MiB` trong
-  `apps/api/docker/Caddyfile`, `post_max_size` trong `apps/api/docker/php.ini`).
-  Đổi cả ba cùng lúc, và khớp tầng validate (ảnh 5 MB, tệp chat 5 MB; 5 ảnh x 5 MB = 25 MB nên giới hạn thân request là 26 MB).
+  `infra/docker/Caddyfile` cho chế độ TLS; backend Rust không tự giới hạn).
+  Đổi cả hai cùng lúc, và khớp tầng validate (ảnh 5 MB, tệp chat 5 MB; 5 ảnh x 5 MB = 25 MB nên giới hạn thân request là 26 MB).

@@ -40,7 +40,7 @@ curl -s -o /dev/null -w 'cities:   %{http_code}\n' $R "https://$DOMAIN/api/citie
 
 ## 2. Quan trọng: migration chỉ đi xuôi
 
-`php artisan migrate --force` trong backend container không tự roll back.
+`trosv-api migrate --force` trong backend container không tự roll back.
 Nếu commit lỗi CHẠY migration làm hỏng dữ liệu/schema thì rollback code
 không đủ - phải restore DB từ backup: xem `infra/backup/RESTORE.md` (bước 2 là
 không-đường-lùi).

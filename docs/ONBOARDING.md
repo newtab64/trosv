@@ -11,13 +11,13 @@ bản đồ, yêu thích, nhắn tin trực tiếp với chủ trọ (kèm tệp
 
 ```mermaid
 graph LR
-    FE["Frontend (React SPA)"] -->|"JSON + Bearer token"| BE["Backend: Laravel API"]
+    FE["Frontend (React SPA)"] -->|"JSON + Bearer token"| BE["Backend: Laravel Rust API"]
     BE --> DB[(PostgreSQL)]
-    BE -->|JSON| AI["AI service: FastAPI"]
+    BE -.->|"FAKE_MODE=false"| AI["Gemini API"]
 ```
 
-Ba nguyên tắc: Frontend **chỉ** gọi Backend · AI service không chạm
-database · file hợp đồng trong `docs/` là nguồn sự thật - đổi gì phải sửa
+Ba nguyên tắc: Frontend **chỉ** gọi Backend · AI chạy trong backend, chỉ
+gửi Gemini dữ liệu backend đã chọn · file hợp đồng trong `docs/` là nguồn sự thật - đổi gì phải sửa
 hợp đồng trước, rồi báo cả nhóm.
 
 ## 2. Chạy local
@@ -31,13 +31,13 @@ docker compose up -d --build
 
 - Web: http://localhost:3000 · API: http://localhost:3000/api
 - Dữ liệu demo: `SEED_ON_BOOT=1` trong `.env` (đặt trước khi boot), hoặc
-  `docker compose exec backend php artisan migrate:fresh --seed --force`
+  `docker compose exec backend trosv-api migrate:fresh --seed --force`
 - Tài khoản demo (mật khẩu `password`): `student1@email.com` (sinh
   viên), `landlord1@email.com` (chủ nhà)
-- AI service là stub FAKE_MODE, không bắt buộc: `docker compose --profile
-  ai up -d`. AI tắt thì backend tự trả 503, mọi tính năng còn lại chạy bình thường.
+- AI chạy trong backend, mặc định `FAKE_MODE=true` (luật cố định, không cần key).
+  Bật Gemini: `FAKE_MODE=false` + `GEMINI_API_KEY`; Gemini lỗi thì tự quay về luật cố định.
 
-Chạy không Docker (PHP + Node trực tiếp): `bash infra/deploy/deploy.sh` (lần sau thêm
+Chạy không Docker (Rust + Node trực tiếp): `bash infra/deploy/deploy.sh` (lần sau thêm
 `--quick`).
 
 Smoke nhanh API: `bash scripts/e2e-smoke.sh` - xanh là đủ để bắt đầu code.
@@ -58,31 +58,26 @@ Smoke nhanh API: `bash scripts/e2e-smoke.sh` - xanh là đủ để bắt đầu
   khớp `docs/contracts/API_CONTRACT.md`. Người ngoài bị chặn nhận **404** (không lộ
   tồn tại), lỗi validation luôn 422 `{ message, errors }`.
 - **Mass assignment**: không bao giờ cho `role` qua request; field sinh
-  viên/chủ nhà phân tách bằng FormRequest riêng theo vai trò.
-- **Test trước khi push**: backend `php artisan test` + `./vendor/bin/pint
-  --test`; frontend `npm run lint && npm run build`. CI cả 4 job phải xanh.
+  viên/chủ nhà phân tách theo vai trò ngay trong luật validate.
+- **Test trước khi push**: backend `make lint-api test-api` (hoặc `make ci`);
+  frontend `npm run lint && npm run build`. CI cả 4 job phải xanh.
 - **Commit**: conventional, tiếng Việt không dấu, gọn một dòng ý nghĩa.
 - **Không commit secret**: `.env` đã ignore; CI có job gitleaks quét mỗi push.
 
 ## 5. Bản đồ thư mục
 
 ```
-apps/api/   Laravel API
-  app/Modules/<Module>/    mỗi domain một module: Models, Http/{Controllers,Requests,Resources},
-                           Policies, Events, Services, routes.php (Auth, Reference, Listing,
-                           Favorite, Messaging, Ai)
-  app/Shared/              Controller gốc, middleware (role, throttle, security headers), Support (Geo, StoragePath)
-  routes/api.php           /health + nạp app/Modules/*/routes.php
-  tests/Feature/<Module>/  210+ test theo module, gồm ma trận phân quyền (Shared/)
+apps/api/   Laravel Rust API (cargo; xem apps/api/README.md)
+  src/modules/             mỗi domain một module: auth, reference, listing/, favorite,
+                           messaging/, ai/ (luật cố định + Gemini)
+  src/shared/              lỗi, validation, middleware (security headers, throttle), SQL helpers
+  src/routes.rs            toàn bộ route; database/ migration + seeder; tests/api/ test theo module
 apps/web/   React 18 + TypeScript strict SPA (Vite 6, Tailwind CSS v4, Radix UI, Leaflet)
   src/features/            mỗi domain một thư mục (auth, listings, search, room, favorites,
                            landlord, messaging, profile, ai): pages/ components/ hooks/ api/ lib/
   src/shared/              ui (design system), layout (shell), api (axios), hooks, lib, constants
   src/app/                 router, providers, error boundary
   src/styles.css           Tailwind CSS v4 + design tokens (màu sắc, typography, shadow)
-apps/ai-service/ FastAPI (stub FAKE_MODE)
-  app/features/<name>/     router, schemas, heuristics (rule-based), gemini (LLM) cho tung endpoint
-  app/shared/              Gemini client, guard_fake (503), BaseReq
 docs/       contracts/, architecture/, reports/, runbooks/, ONBOARDING.md
 infra/      docker/, deploy/, backup/
 scripts/    cong cu no ky thuat & dev helpers

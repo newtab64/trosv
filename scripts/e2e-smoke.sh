@@ -12,19 +12,18 @@
 # Requires:
 #   - curl + jq
 #   - Backend running AND seeded on :8000:
-#       cd apps/api && php artisan serve
-#     (DB setup: see the repo README - migrate:fresh --seed)
+#       cd apps/api && cargo run -- migrate:fresh --seed --force && cargo run
+#     (or: make up with SEED_ON_BOOT=1)
 #
 # Notes:
-#   - The AI service is NOT required: the suite accepts both
-#     "AI down → 503 fallback" and "AI up → real data".
+#   - AI runs inside the backend (FAKE_MODE answers without a key); the
+#     suite still accepts "503 fallback" and "real data".
 #   - Re-runnable: registers a fresh unique account each run
 #     and deletes its landlord fixture listings at the end.
 # ============================================================
 set -u
 API="${API:-http://127.0.0.1:8000/api}"
 API_ORIGIN="$(echo "$API" | sed -E 's#^([a-zA-Z]+://[^/]+).*#\1#')"
-AI_URL="${AI_URL:-http://127.0.0.1:8001}"
 AJ='-H Accept:application/json'
 PASS=0; FAIL=0
 
@@ -59,14 +58,12 @@ check_ai(){ local name="$1" json="$2" msg
 # --- preflight ---
 if ! curl -s -m 3 -o /dev/null "$API/listings?per_page=1"; then
   echo "✗ Backend not reachable at $API"
-  echo "  Start it:   cd apps/api && php artisan serve"
+  echo "  Start it:   cd apps/api && cargo run"
   echo "  Or docker:  docker compose up -d --build backend"
   echo "  Elsewhere:  API=http://host:8000/api bash scripts/e2e-smoke.sh"
   exit 1
 fi
-AI_UP=false
-curl -s -m 2 "$AI_URL/health" 2>/dev/null | grep -q ok && AI_UP=true
-echo "Backend: $API  |  AI service: $([[ $AI_UP == true ]] && echo RUNNING || echo not running - 503 fallback asserted)"
+echo "Backend: $API"
 echo ""
 
 E2E_EMAIL="sv-e2e-$(date +%s)$RANDOM@example.com"
@@ -123,7 +120,7 @@ check "bad login 422 + errors.email" "$(JQ "$R" '.errors.email[0] != null')" "tr
 R=$(NOPOST "$API/login" '{"email":"student1@email.com","password":"password"}'); DBG "$R"
 STOKEN=$(JQ "$R" '.data.token')
 if [[ ${#STOKEN} -lt 20 ]]; then
-  echo "✗ student1 login failed - is the DB seeded? (php artisan migrate:fresh --seed)"
+  echo "✗ student1 login failed - is the DB seeded? (cargo run -- migrate:fresh --seed --force)"
   exit 1
 fi
 ok "student login token"

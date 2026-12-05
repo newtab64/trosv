@@ -26,40 +26,41 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      DB_CONNECTION: pgsql
-      DB_HOST: 127.0.0.1
-      DB_PORT: 5432
-      DB_DATABASE: rental_e2e
-      DB_USERNAME: rental
-      DB_PASSWORD: rental
-      BROADCAST_CONNECTION: "null"
-      # The suite logs in through the API once per test from one IP.
+      DATABASE_URL: postgres://rental:rental@127.0.0.1:5432/rental_e2e
+      DB_CONNECTION: postgres
+      DB_TIME_PRECISION: "0"
+      CACHE_STORE: database
+      # A throwaway key: CI data only.
+      APP_KEY: base64:MDEyMzQ1Njc4OTAxMjM0NTY3ODkwMTIzNDU2Nzg5MDE=
+      APP_URL: http://localhost:8000 # image URLs: the API serves /storage itself
+      FRONTEND_URL: http://localhost:3002
+      BROADCAST_CONNECTION: discard
       AUTH_THROTTLE_PER_MINUTE: 1000
+      CARGO_TERM_COLOR: always
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # ---- API: deps, schema, seed data, then serve on :8000 ----
-      - uses: ./.github/actions/setup-php
+      - run: rustup toolchain install 1.99 --profile minimal && rustup default 1.99
 
-      - name: Backend env, key, storage link
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/api/target
+          key: api-e2e-${{ hashFiles('apps/api/Cargo.lock') }}
+          restore-keys: api-e2e-
+
+      - name: Build, migrate and seed the API
         working-directory: apps/api
         run: |
-          cp .env.example .env
-          php artisan key:generate --force
-          # public/storage is a gitignored symlink: without it /storage/* falls
-          # through to Laravel's index.php (403/404) instead of serving images.
-          php artisan storage:link
-
-      - name: Migrate and seed demo data
-        working-directory: apps/api
-        run: php artisan migrate:fresh --seed --force
+          cargo build --locked
+          ./target/debug/trosv-api migrate --force
+          ./target/debug/trosv-api db:seed --force
 
       - name: Serve API on :8000
         working-directory: apps/api
         run: |
-          # CORS must accept the preview origin the browser will use.
-          PHP_CLI_SERVER_WORKERS=4 FRONTEND_URL=http://localhost:3002 nohup php artisan serve \
-            --host=127.0.0.1 --port=8000 --no-reload > /tmp/api.log 2>&1 &
+          SERVER_HOST=127.0.0.1 SERVER_PORT=8000 nohup ./target/debug/trosv-api serve > /tmp/api.log 2>&1 &
           for i in $(seq 1 30); do
             curl -sf http://127.0.0.1:8000/api/cities > /dev/null && break
             [ "$i" = 30 ] && { cat /tmp/api.log; exit 1; }
@@ -67,7 +68,6 @@ jobs:
           done
           echo "API ready"
 
-      # ---- Web: the bundle built by the web job, served on :3002 ----
       - uses: ./.github/actions/setup-node
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -125,4 +125,3 @@ jobs:
         run: |
           echo "=== /tmp/api.log ==="; cat /tmp/api.log || true
           echo "=== /tmp/web.log ==="; cat /tmp/web.log || true
-          echo "=== laravel.log ==="; cat apps/api/storage/logs/laravel.log || true

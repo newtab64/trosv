@@ -7,9 +7,8 @@ Tài liệu này tóm tắt các quy ước phát triển chính của dự án 
 ## 1. Cấu trúc ứng dụng
 
 Mã nguồn của 3 ứng dụng nằm độc lập trong thư mục `apps/`:
-- `apps/api/`: Laravel RESTful API (PHP 8.3, PostgreSQL 16, Sanctum, Reverb)
+- `apps/api/`: RESTful API bằng Laravel Rust (Rust, PostgreSQL 16, Sanctum, Reverb, AI tích hợp Gemini / FAKE_MODE)
 - `apps/web/`: React 18 SPA (TypeScript strict, Vite, Tailwind CSS v4, Radix UI)
-- `apps/ai-service/`: FastAPI microservice (Python 3.12, Google Gemini / stub FAKE_MODE)
 
 Tài liệu thiết kế kiến trúc và quyết định kỹ thuật: [docs/architecture/](docs/architecture/).
 

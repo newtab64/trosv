@@ -1,6 +1,6 @@
 # 2. Backend Lam Proxy Cho AI Service
 
-- **Trang thai**: Accepted
+- **Trang thai**: Superseded boi ADR 0004 (2026-12-04)
 - **Ngay**: 2026-10-14
 - **Nguoi quyet dinh**: Doi ngu phat trien TROSV
 

@@ -288,4 +288,4 @@ Dữ liệu trải khắp Việt Nam, nhóm theo 34 đơn vị hành chính cấ
 | listings | 30 tin, đủ 3 loại, giá 1,5 đến 6 triệu, tọa độ quanh tâm khu vực, 3 đến 6 tiện ích mỗi tin, mỗi tin 1 ảnh mẫu lưu cục bộ, vài tin `rented` |
 | khác | Vài hội thoại có tin nhắn, vài đánh giá |
 
-Chạy: `php artisan migrate:fresh --seed`.
+Chạy: `cargo run -- migrate:fresh --seed --force` (trong `apps/api/`).

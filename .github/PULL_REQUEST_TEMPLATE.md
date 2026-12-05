@@ -9,15 +9,15 @@
 
 ## Quy tac bat buoc (PR Guard tu dong kiem tra)
 - [ ] Diff <= 400 dong thay doi va <= 15 file (khong tinh lockfile). Neu vuot qua -> tach PR nho hon.
-- [ ] PR chi thay doi **mot** app duy nhat (`apps/api/`, `apps/web/`, `apps/ai-service/`, hoac chi chore). Can nhieu app -> tach PR rieng cho tung app.
+- [ ] PR chi thay doi **mot** app duy nhat (`apps/api/`, `apps/web/`, hoac chi chore). Can nhieu app -> tach PR rieng cho tung app.
 - [ ] Neu co thay doi o `apps/web/`: da dan anh chup man hinh (truoc/sau) vao phan **Mo ta**. Khong co anh -> PR bi tu choi.
 
 ## Kiem tra truoc khi tao PR
 - [ ] Frozen contracts: Khong thay doi endpoints, route URIs, HTTP status codes, JSON shape hoac chuoi tieng Viet user-facing. Neu thay doi API/AI/DB phai cap nhat docs/contracts/ truoc.
 - [ ] Schema database: Khong sua doi, doi ten hoac di chuyen migrations hien co.
 - [ ] Backend Pint: `./vendor/bin/pint --test` vuot qua (0 loi format).
-- [ ] Backend Tests: `php artisan test` vuot qua (tat ca test case pass).
-- [ ] Route list diff: `php artisan route:list` khong co thay doi ngoai y muon.
+- [ ] Backend Tests: `cargo test` va `cargo clippy --all-targets --all-features -- -D warnings` vuot qua.
+- [ ] Route list diff: `cargo run -- route:list` khong co thay doi ngoai y muon.
 - [ ] Frontend Lint: `npm run lint` khong co warning / error.
 - [ ] Frontend Build: `npm run build` bien dich thanh cong.
 - [ ] E2E / Smoke: Cac kich ban kiem thu hoat dong on dinh.

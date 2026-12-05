@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke test of the whole docker compose stack (nginx -> FrankenPHP/Laravel -> Postgres, Reverb).
+"""Smoke test of the whole docker compose stack (nginx -> Rust API -> Postgres, Reverb).
 
 Runs against an already started stack (see .github/workflows/_stack.yml) and needs only the
 Python standard library. Exit code 0 = every check passed.
@@ -14,7 +14,7 @@ Env (defaults match docker-compose.yml with default ports):
 
 Why these checks exist: each one pins a bug that was real and invisible to unit tests and to
 the e2e job (which does not run the compose stack): nginx rejecting uploads over 1 MB, an
-upload that failed inside PHP returning 500, root-owned storage swallowing uploads, a server
+upload that failed inside the backend returning 500, root-owned storage swallowing uploads, a server
 revealing itself, and realtime chat silently not delivering (the app swallows broadcast errors).
 """
 
@@ -209,8 +209,8 @@ def check_basics() -> None:
     check("backend health (direct)", status == 200, str(status))
     status, _, data = api("GET", "/api/listings")
     check("listings through nginx", status == 200 and bool(data["data"]), f"{len(data['data'])} listings")
-    _, headers, _ = request("GET", API + "/api/listings", {"Accept": "application/json", "Accept-Encoding": "gzip"})
-    check("responses are compressed", headers.get("Content-Encoding") in ("gzip", "zstd"), headers.get("Content-Encoding", "none"))
+    _, headers, _ = request("GET", WEB + "/api/listings", {"Accept": "application/json", "Accept-Encoding": "gzip"})
+    check("responses are compressed (nginx)", headers.get("Content-Encoding") in ("gzip", "zstd"), headers.get("Content-Encoding", "none"))
     check("X-Powered-By not sent", "X-Powered-By" not in headers)
     check("Server header does not name the software", "frankenphp" not in headers.get("Server", "").lower() and "caddy" not in headers.get("Server", "").lower(), headers.get("Server", "(none)"))
     status, _, data = api("GET", "/api/no-such-route")
@@ -249,7 +249,7 @@ def check_attachments(student: str, conversation_id: int) -> None:
     pdf = b"%PDF-1.4\n" + b"0" * (3 * MB)
     headers, body = multipart({"body": "file"}, [("file", "big.pdf", "application/pdf", pdf)], student)
     status, _, raw = request("POST", f"{WEB}/api/conversations/{conversation_id}/messages", headers, body)
-    # 3 MB is over nginx's 1 MB and PHP's 2 MB defaults: this is the regression test for both.
+    # 3 MB is over nginx's 1 MB default: this is the regression test for it.
     if check("3 MB chat attachment goes through nginx", status == 201, str(status) if status == 201 else f"{status} {raw[:200]!r}"):
         attachment = json.loads(raw)["data"]["attachment_url"]
         path = attachment if attachment.startswith("/") else "/" + attachment.split("/", 3)[3]
