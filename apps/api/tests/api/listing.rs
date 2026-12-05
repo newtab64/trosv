@@ -353,3 +353,225 @@ async fn many_or_repeated_ids_are_fine(app: Application) {
             errors.as_object().unwrap().len() == 5000
         });
 }
+
+#[laravel::test]
+async fn search_lists_only_free_rooms_and_matches_literally(app: Application) {
+    laravel::db::query!(
+        "UPDATE listings SET status = CASE id WHEN (SELECT min(id) FROM listings) THEN 'rented' ELSE 'hidden' END
+         WHERE id IN (SELECT id FROM listings ORDER BY id LIMIT 2)"
+    )
+    .update()
+    .await
+    .unwrap();
+    app.get("/api/listings").await.assert_json_path("meta.total", 20);
+
+    laravel::db::query!("UPDATE listings SET title = 'Phòng 100% mới' WHERE id = (SELECT max(id) FROM listings)")
+        .update()
+        .await
+        .unwrap();
+    app.get("/api/listings?q=100%25")
+        .await
+        .assert_json_path("meta.total", 1);
+    app.get("/api/listings?q=_").await.assert_json_path("meta.total", 0);
+
+    // Every asked-for amenity must be there, not just one of them.
+    let both = laravel::db::query!(
+        "SELECT count(*) FROM listings l WHERE status = 'available'
+         AND (SELECT count(DISTINCT amenity_id) FROM amenity_listing a WHERE a.listing_id = l.id AND amenity_id IN (1, 2)) = 2"
+    )
+    .scalar::<i64>()
+    .await
+    .unwrap()
+    .unwrap();
+    app.get("/api/listings?amenity_ids[]=1&amenity_ids[]=2&per_page=50")
+        .await
+        .assert_json_path("meta.total", both);
+}
+
+#[laravel::test]
+async fn distance_and_rating_order_the_results(app: Application) {
+    let rows = |body: serde_json::Value| body["data"].as_array().unwrap().clone();
+    let near = rows(
+        app.get("/api/listings?school_id=1&max_km=2&sort=distance&per_page=50")
+            .await
+            .assert_ok()
+            .json(),
+    );
+    let km: Vec<f64> = near.iter().map(|row| row["distance_km"].as_f64().unwrap()).collect();
+    assert!(km.is_sorted() && km.iter().all(|km| *km <= 2.0), "{km:?}");
+    app.get("/api/listings")
+        .await
+        .assert_json_path("data.0.distance_km", json!(null));
+
+    let room = laravel::db::query!("SELECT max(id) FROM listings")
+        .scalar::<i64>()
+        .await
+        .unwrap()
+        .unwrap();
+    laravel::db::query!("DELETE FROM reviews").delete().await.unwrap();
+    laravel::db::query!(
+        "INSERT INTO reviews (listing_id, student_id, listing_rating, landlord_rating, created_at, updated_at)
+         SELECT {room}, min(id), 4, 4, now(), now() FROM users WHERE role = 'student'"
+    )
+    .insert()
+    .await
+    .unwrap();
+    let rated = rows(app.get("/api/listings?sort=rating&per_page=50").await.json());
+    assert_eq!(rated[0]["id"], room);
+    assert!(rated[1..].iter().all(|row| row["avg_rating"].is_null()));
+
+    for (query, field) in [("sort=random", "sort"), ("per_page=999", "per_page")] {
+        app.get(format!("/api/listings?{query}"))
+            .await
+            .assert_status(422)
+            .assert_invalid(&[field]);
+    }
+}
+
+#[laravel::test]
+async fn details_and_reviews_of_hidden_rooms(app: Application) {
+    let (owner, other, student) = (landlord(0).await, landlord(1).await, student(0).await);
+    let room = room_of(&owner).await;
+    laravel::db::query!("UPDATE listings SET status = 'rented' WHERE id = {room}")
+        .update()
+        .await
+        .unwrap();
+    app.get(format!("/api/listings/{room}")).await.assert_ok();
+    app.get("/api/listings/abc").await.assert_status(404);
+
+    laravel::db::query!("UPDATE listings SET status = 'hidden' WHERE id = {room}")
+        .update()
+        .await
+        .unwrap();
+    let reviews = format!("/api/listings/{room}/reviews");
+    app.get(&reviews).await.assert_status(404);
+    app.get(&reviews).token(&other.token).await.assert_status(404);
+    app.get(&reviews).token(&owner.token).await.assert_ok();
+
+    // Only students write reviews, and the numbers must be 1 to 5.
+    let open = room_of(&other).await;
+    let url = format!("/api/listings/{open}/reviews");
+    app.post(&url).json(json!({})).await.assert_status(401);
+    app.post(&url)
+        .token(&other.token)
+        .json(json!({}))
+        .await
+        .assert_status(403);
+    app.post("/api/conversations")
+        .token(&student.token)
+        .json(json!({ "listing_id": open }))
+        .await;
+    for form in [json!({ "listing_rating": 6, "landlord_rating": 0 }), json!({})] {
+        app.post(&url)
+            .token(&student.token)
+            .json(form)
+            .await
+            .assert_status(422)
+            .assert_invalid(&["listing_rating", "landlord_rating"]);
+    }
+}
+
+#[laravel::test]
+async fn landlord_forms_are_checked(app: Application) {
+    let (owner, student) = (landlord(0).await, student(0).await);
+    for (field, value) in [
+        ("price", json!(99_000)),
+        ("latitude", json!(95)),
+        ("title", json!("abc")),
+    ] {
+        let mut form = new_listing();
+        form[field] = value;
+        app.post("/api/listings")
+            .token(&owner.token)
+            .json(form)
+            .await
+            .assert_status(422)
+            .assert_invalid(&[field]);
+    }
+    let room = room_of(&owner).await;
+    app.put(format!("/api/listings/{room}"))
+        .token(&owner.token)
+        .json(json!({ "status": "sold" }))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["status"]);
+    app.get("/api/my/listings")
+        .token(&student.token)
+        .await
+        .assert_status(403);
+    app.get("/api/favorites").await.assert_status(401);
+    app.delete("/api/favorites/99999")
+        .token(&student.token)
+        .await
+        .assert_status(404);
+}
+
+#[laravel::test]
+async fn deleting_a_room_keeps_its_chat(app: Application) {
+    let (owner, student) = (landlord(0).await, student(0).await);
+    laravel::db::query!("DELETE FROM conversations").delete().await.unwrap();
+    let room = room_of(&owner).await;
+    let chat = app
+        .post("/api/conversations")
+        .token(&student.token)
+        .json(json!({ "listing_id": room }))
+        .await
+        .assert_created()
+        .json();
+    app.delete(format!("/api/listings/{room}"))
+        .token(&owner.token)
+        .await
+        .assert_ok();
+    app.assert_database_has("conversations", json!({ "id": chat["data"]["id"], "listing_id": null }))
+        .await;
+    app.get("/api/conversations")
+        .token(&student.token)
+        .await
+        .assert_json_path("data.0.last_message.body", format!("/rooms/{room}"));
+}
+
+#[laravel::test]
+async fn photos_belong_to_their_own_room(app: Application) -> laravel::Result<()> {
+    let _disk = storage::fake("public")?;
+    let (owner, other, student) = (landlord(0).await, landlord(1).await, student(0).await);
+    let mine = room_of(&owner).await;
+    let url = format!("/api/listings/{mine}/images");
+    app.post(&url)
+        .token(&student.token)
+        .attach("images[]", Attachment::fake_image("a.png", 2, 2))
+        .await
+        .assert_status(403);
+
+    let other_id = other.id;
+    let image = laravel::db::query!(
+        "SELECT min(i.id) FROM listing_images i JOIN listings l ON l.id = i.listing_id WHERE l.user_id = {other_id}"
+    )
+    .scalar::<i64>()
+    .await?
+    .unwrap();
+    // Another room's photo through my room's URL is not found, and stays.
+    app.delete(format!("{url}/{image}"))
+        .token(&owner.token)
+        .await
+        .assert_status(404);
+    app.delete(format!("{url}/abc"))
+        .token(&owner.token)
+        .await
+        .assert_status(404);
+    app.assert_database_has("listing_images", json!({ "id": image })).await;
+
+    // The cover is the photo with the smallest id, and moves on when it is removed.
+    let theirs = room_of(&other).await;
+    let first = laravel::db::query!("SELECT min(id) FROM listing_images WHERE listing_id = {theirs}")
+        .scalar::<i64>()
+        .await?
+        .unwrap();
+    let cover = |body: serde_json::Value| body["data"]["cover_image"].as_str().unwrap().to_owned();
+    let before = cover(app.get(format!("/api/listings/{theirs}")).await.json());
+    app.delete(format!("/api/listings/{theirs}/images/{first}"))
+        .token(&other.token)
+        .await
+        .assert_ok();
+    assert_ne!(before, cover(app.get(format!("/api/listings/{theirs}")).await.json()));
+    Ok(())
+}
