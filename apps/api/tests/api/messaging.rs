@@ -174,6 +174,13 @@ async fn attachments_open_only_with_their_signed_link(app: Application) -> larav
         .await
         .assert_status(422)
         .assert_json_path("errors.file.0", "Tệp phải là pdf, jpg, png hoặc docx.");
+    let mut big = b"%PDF-1.4\n".to_vec();
+    big.resize(5 * 1024 * 1024 + 1024, b' ');
+    big.extend_from_slice(b"\n%%EOF");
+    send(Attachment::from_data(big, "lon.pdf"))
+        .await
+        .assert_status(422)
+        .assert_invalid(&["file"]);
     let word = [b"PK\x03\x04".as_slice(), b"[Content_Types].xml word/document.xml"].concat();
     send(Attachment::from_data(word, "a.docx")).await.assert_created();
 
@@ -187,7 +194,8 @@ async fn attachments_open_only_with_their_signed_link(app: Application) -> larav
     app.get(&link)
         .await
         .assert_ok()
-        .assert_header("content-type", "application/pdf");
+        .assert_header("content-type", "application/pdf")
+        .assert_header_contains("content-security-policy", "default-src 'none'");
     for bad in [
         format!("{link}0"),
         link.replace("expires=1", "expires=2"),
@@ -401,4 +409,130 @@ async fn sending_moves_the_chat_to_the_top(app: Application) {
         .await
         .unwrap();
     assert_eq!(moved, Some(true));
+}
+
+#[laravel::test]
+async fn chats_start_only_about_open_rooms(app: Application) {
+    laravel::db::query!("DELETE FROM conversations").delete().await.unwrap();
+    let (me, owner) = (student(0).await, landlord(0).await);
+    let room = room_of(&owner).await;
+    let start = |listing: i64| {
+        app.post("/api/conversations")
+            .token(&me.token)
+            .json(json!({ "listing_id": listing }))
+    };
+    start(99_999).await.assert_status(422).assert_invalid(&["listing_id"]);
+    laravel::db::query!("UPDATE listings SET status = 'hidden' WHERE id = {room}")
+        .update()
+        .await
+        .unwrap();
+    start(room).await.assert_status(404);
+    app.assert_database_count("conversations", 0).await;
+}
+
+#[laravel::test]
+async fn guests_are_turned_away(app: Application) {
+    let chat = chat(&app).await;
+    let message = format!("/api/messages/{}", chat.id);
+    for request in [
+        app.get("/api/conversations"),
+        app.post("/api/conversations"),
+        app.get(&chat.url),
+        app.post(&chat.url),
+        app.post(format!("/api/conversations/{}/read", chat.id)),
+        app.delete(&message),
+        app.put(format!("{message}/reactions")),
+        app.post(format!("/api/users/{}/message", chat.outsider.id)),
+    ] {
+        request.await.assert_status(401);
+    }
+}
+
+#[laravel::test]
+async fn reading_marks_only_what_the_other_side_sent(app: Application) {
+    let chat = chat(&app).await;
+    let theirs = say(&app, &chat, "của sinh viên").await;
+    let mine = app
+        .post(&chat.url)
+        .token(&chat.landlord.token)
+        .json(json!({ "body": "của chủ nhà" }))
+        .await
+        .assert_created()
+        .json()["data"]["id"]
+        .as_i64()
+        .unwrap();
+    for _ in 0..2 {
+        app.post(format!("/api/conversations/{}/read", chat.id))
+            .token(&chat.landlord.token)
+            .await
+            .assert_ok();
+    }
+    let seen = |id: i64| async move {
+        laravel::db::query!("SELECT seen_at IS NOT NULL FROM messages WHERE id = {id}")
+            .scalar::<bool>()
+            .await
+            .unwrap()
+    };
+    assert_eq!(seen(theirs).await, Some(true));
+    assert_eq!(seen(mine).await, Some(false));
+
+    // A message taken back is not waiting to be read.
+    app.delete(format!("/api/messages/{mine}?scope=unsent"))
+        .token(&chat.landlord.token)
+        .await
+        .assert_ok();
+    app.get("/api/conversations")
+        .token(&chat.student.token)
+        .await
+        .assert_json_path("data.0.unread_count", 0);
+}
+
+#[laravel::test]
+async fn history_shows_the_latest_500_oldest_first(app: Application) {
+    let chat = chat(&app).await;
+    let (id, sender) = (chat.id, chat.landlord.id);
+    laravel::db::query!(
+        "INSERT INTO messages (conversation_id, sender_id, body, created_at, updated_at)
+         SELECT {id}, {sender}, 'tin ' || n, now(), now() FROM generate_series(1, 501) n"
+    )
+    .insert()
+    .await
+    .unwrap();
+    let body = app.get(&chat.url).token(&chat.student.token).await.assert_ok().json();
+    let ids: Vec<i64> = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_i64().unwrap())
+        .collect();
+    let last = laravel::db::query!("SELECT max(id) FROM messages")
+        .scalar::<i64>()
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 500);
+    assert_eq!(ids.last().copied(), last);
+    assert!(ids.is_sorted());
+    app.get(format!("{}?after_id=abc", chat.url))
+        .token(&chat.student.token)
+        .await
+        .assert_status(422)
+        .assert_invalid(&["after_id"]);
+}
+
+#[laravel::test]
+async fn sending_is_limited_per_person_across_chats(app: Application) {
+    let chat = chat(&app).await;
+    for n in 0..30 {
+        say(&app, &chat, &format!("tin {n}")).await;
+    }
+    let other = app
+        .post(format!("/api/users/{}/message", chat.outsider.id))
+        .token(&chat.student.token)
+        .await
+        .json();
+    app.post(format!("/api/conversations/{}/messages", other["data"]["id"]))
+        .token(&chat.student.token)
+        .json(json!({ "body": "tin 31" }))
+        .await
+        .assert_status(429);
 }
