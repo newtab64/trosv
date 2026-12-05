@@ -5,8 +5,8 @@
 # Hai che do:
 #   bash infra/deploy/deploy.sh --docker  # KHUYEN DUNG: docker compose (1 file duy nhat)
 #                                         # up -d --build + doi healthy + kiem tra API
-#   bash infra/deploy/deploy.sh           # khong Docker: PHP + Node truc tiep tren may
-#                                         # (PostgreSQL local, artisan serve :8000,
+#   bash infra/deploy/deploy.sh           # khong Docker: Rust + Node truc tiep tren may
+#                                         # (PostgreSQL local, API :8000,
 #                                         #  vite dev :3001, reverb :8080)
 #   bash infra/deploy/deploy.sh --quick   # (che do local) bo qua install, GIU DB
 #   bash infra/deploy/deploy.sh --dry-run # in cac duong dan da resolve va thoat
@@ -19,8 +19,7 @@
 #   student1@email.com  /  password   (sinh vien)
 #   landlord1@email.com /  password   (chu nha)
 #
-# AI service (:8001, docker compose --profile ai) khong bat buoc -
-# backend tu tra 503 fallback khi AI chet, e2e smoke van xanh.
+# AI chay trong backend (FAKE_MODE=true mac dinh, khong can key).
 # ============================================================
 set -euo pipefail
 
@@ -49,8 +48,7 @@ stop_all() {
         while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$PID_FILE"
         rm -f "$PID_FILE"
     fi
-    pkill -f "php artisan serve" 2>/dev/null || true
-    pkill -f "0.0.0.0:8000" 2>/dev/null || true
+    pkill -f "trosv-api" 2>/dev/null || true
     pkill -f "node.*vite" 2>/dev/null || true
     sleep 1
     ok "Da dung (neu co process dang chay)"
@@ -58,12 +56,12 @@ stop_all() {
 }
 
 run_docker() {
-    command -v docker >/dev/null || die "Khong co docker - chay 'bash infra/deploy/deploy.sh' (che do local PHP + Node)"
+    command -v docker >/dev/null || die "Khong co docker - chay 'bash infra/deploy/deploy.sh' (che do local Rust + Node)"
     docker info >/dev/null 2>&1 || die "Docker daemon chua chay - mo Docker Desktop hoac systemctl start docker"
     [[ -f .env ]] || { cp .env.example .env; ok "Da tao .env tu .env.example"; }
     grep -q '^APP_KEY=base64' .env || {
         echo ">> tao APP_KEY..."
-        echo "APP_KEY=$(docker run --rm php:8.3-cli php -r 'echo "base64:".base64_encode(random_bytes(32));')" >> .env
+        echo "APP_KEY=base64:$(openssl rand -base64 32)" >> .env
         ok "Da tao APP_KEY trong .env"
     }
     grep -q '^SEED_ON_BOOT=' .env || echo 'SEED_ON_BOOT=1' >> .env
@@ -98,8 +96,7 @@ echo "=============================================="
 # 1. Kiem tra dependencies (Debian/Ubuntu)
 # ------------------------------------------------------------
 MISSING=()
-command -v php      >/dev/null || MISSING+=("php")
-command -v composer >/dev/null || MISSING+=("composer")
+command -v cargo    >/dev/null || MISSING+=("cargo (rustup)")
 command -v node     >/dev/null || MISSING+=("nodejs")
 command -v npm      >/dev/null || MISSING+=("npm")
 command -v psql     >/dev/null || MISSING+=("postgresql")
@@ -107,14 +104,16 @@ command -v psql     >/dev/null || MISSING+=("postgresql")
 if [[ ${#MISSING[@]} -gt 0 ]]; then
     warn "Thieu: ${MISSING[*]}"
     echo "   Cai tren Debian/Ubuntu:"
-    echo "     sudo apt-get install -y php-cli php-pgsql php-mbstring php-xml php-zip php-gd curl composer nodejs npm postgresql"
+    echo "     sudo apt-get install -y curl nodejs npm postgresql"
+    echo "   Rust (kho Debian qua cu cho crate nay):"
+    echo "     curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh"
     echo "   Khoi tao PostgreSQL lan dau:"
     echo "     sudo systemctl start postgresql"
     echo "     sudo -u postgres psql -c \"CREATE USER rental WITH PASSWORD 'rental';\""
     echo "     sudo -u postgres psql -c \"CREATE DATABASE rental OWNER rental;\""
     exit 1
 fi
-ok "Dependencies day du (php $(php -r 'echo PHP_VERSION;') / node $(node -v))"
+ok "Dependencies day du ($(cargo --version) / node $(node -v))"
 
 # ------------------------------------------------------------
 # 2. PostgreSQL
@@ -139,38 +138,33 @@ fi
 # 3. Backend .env + APP_KEY + dependencies
 # ------------------------------------------------------------
 cd "$BACKEND"
+API_BIN="$BACKEND/target/debug/trosv-api"
 if [[ ! -f .env ]]; then
     cp .env.example .env
     ok "Da tao apps/api/.env tu .env.example"
 fi
-
+if [[ "${1:-}" != "--quick" ]]; then
+    echo ">> cargo build (lan dau mat vai phut)..."
+    cargo build --locked --quiet || die "cargo build that bai - xem log o tren"
+    ok "Da build API"
+else
+    [[ -x "$API_BIN" ]] || die "--quick nhung chua build - chay 'bash infra/deploy/deploy.sh' (khong --quick) lan dau"
+fi
 if ! grep -q "^APP_KEY=base64" .env; then
-    php artisan key:generate --force >/dev/null
+    "$API_BIN" key:generate --force >/dev/null
     ok "Da tao APP_KEY"
 fi
-
-if [[ "${1:-}" != "--quick" ]]; then
-    echo ">> composer install..."
-    composer install --no-interaction --prefer-dist --quiet \
-        || die "composer install that bai - xem log o tren"
-    ok "Composer dependencies"
-else
-    [[ -d vendor ]] || die "--quick nhung chua co vendor/ - chay 'bash infra/deploy/deploy.sh' (khong --quick) lan dau"
-fi
-
 # ------------------------------------------------------------
 # 4. Database moi + seed (bo qua khi --quick)
 # ------------------------------------------------------------
 if [[ "${1:-}" != "--quick" ]]; then
     echo ">> migrate:fresh --seed (xoa va tao lai du lieu demo)..."
-    php artisan migrate:fresh --seed --force >/dev/null \
-        || die "migrate/seed that bai - kiem tra DB rental/rental trong apps/api/.env"
+    "$API_BIN" migrate:fresh --seed --force >/dev/null \
+        || die "migrate/seed that bai - kiem tra DATABASE_URL trong apps/api/.env"
     ok "Database: 3 tinh/TP, wards, schools, users, listings"
 else
     ok "Giu DB hien tai (--quick)"
 fi
-
-[[ -L public/storage ]] || { php artisan storage:link >/dev/null; ok "Da tao storage:link"; }
 
 # ------------------------------------------------------------
 # 5. Frontend dependencies + .env
@@ -188,20 +182,18 @@ fi
 # ------------------------------------------------------------
 # Don cac instance cu (neu co) de re-run an toan
 [[ -f "$PID_FILE" ]] && { while read -r pid; do kill "$pid" 2>/dev/null || true; done < "$PID_FILE"; rm -f "$PID_FILE"; sleep 1; }
-pkill -f "php artisan serve" 2>/dev/null || true
-pkill -f "0.0.0.0:8000" 2>/dev/null || true
-pkill -f "php artisan reverb:start" 2>/dev/null || true
+pkill -f "trosv-api" 2>/dev/null || true
 pkill -f "node.*vite" 2>/dev/null || true
 
 : > "$API_LOG"; : > "$WEB_LOG"
 
-echo ">> start Laravel API :8000 ..."
-cd "$BACKEND"
-PHP_CLI_SERVER_WORKERS=4 setsid nohup php artisan serve --host=0.0.0.0 --port=8000 >> "$API_LOG" 2>&1 &
+echo ">> start API :8000 ..."
+cd "$BACKEND" # the binary reads storage/ and database/seeders/ relative to here
+setsid nohup "$API_BIN" serve --host 0.0.0.0 --port 8000 >> "$API_LOG" 2>&1 &
 echo $! >> "$PID_FILE"
 
 echo ">> start Reverb WebSocket :8080 ..."
-setsid nohup php artisan reverb:start --host=0.0.0.0 --port=8080 >> "$API_LOG" 2>&1 &
+setsid nohup "$API_BIN" reverb:start --host 0.0.0.0 --port 8080 >> "$API_LOG" 2>&1 &
 echo $! >> "$PID_FILE"
 
 echo ">> start Vite dev server :3001 ..."
@@ -220,7 +212,7 @@ wait_for() { # $1=url  $2=ten
     die "$2 khong san sang sau 30s - xem log: $3"
 }
 
-wait_for "http://127.0.0.1:8000/api/cities" "Laravel API" "$API_LOG"
+wait_for "http://127.0.0.1:8000/api/cities" "API" "$API_LOG"
 ok "API san sang: http://localhost:8000/api"
 wait_for "http://127.0.0.1:3001" "Frontend" "$WEB_LOG"
 ok "Web san sang:  http://localhost:3001"

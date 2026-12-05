@@ -21,7 +21,6 @@ file_count="$(awk 'END {print NR + 0}' <<<"$metrics")"
 apps="$(gh api --paginate --jq \
   '.[] | .filename | if startswith("apps/api/") then "apps/api"
     elif startswith("apps/web/") then "apps/web"
-    elif startswith("apps/ai-service/") then "apps/ai-service"
     else "chore" end' \
   "$endpoint/files" | sort -u)"
 app_count="$(grep -c . <<<"$apps" || true)"

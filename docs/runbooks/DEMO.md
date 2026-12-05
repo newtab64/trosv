@@ -5,7 +5,7 @@
 ## 0. Yêu cầu hệ thống
 
 - Một máy tính hoặc máy chủ Debian (hoặc Linux tương thích) có sẵn Docker Engine + Compose plugin hoặc Podman.
-- Không cần cài PHP hoặc Node.js trực tiếp trên máy host; toàn bộ dịch vụ chạy trong container.
+- Không cần cài Rust hoặc Node.js trực tiếp trên máy host; toàn bộ dịch vụ chạy trong container.
 
 ---
 
@@ -25,7 +25,7 @@ cp .env.example .env
 
 Tạo `APP_KEY` và bật chế độ tự động seed dữ liệu demo:
 ```bash
-echo "APP_KEY=$(docker run --rm php:8.3-cli php -r 'echo "base64:".base64_encode(random_bytes(32));')" >> .env
+echo "APP_KEY=base64:$(openssl rand -base64 32)" >> .env
 echo "SEED_ON_BOOT=1" >> .env
 ```
 
@@ -72,7 +72,7 @@ Mật khẩu mặc định cho tất cả tài khoản: `password`
 - Đây là cấu hình demo trên máy cá nhân: sử dụng HTTP không mã hóa, mật khẩu DB mặc định và dữ liệu hạt nhân được nạp sẵn.
 - Để làm mới và nạp lại dữ liệu sạch:
   ```bash
-  docker compose exec backend php artisan migrate:fresh --seed --force
+  docker compose exec backend trosv-api migrate:fresh --seed --force
   ```
 - Hướng dẫn triển khai thực tế trên server (TLS, Caddy, backup/restore, rollback):
   - [docs/runbooks/DEPLOY.md](DEPLOY.md)

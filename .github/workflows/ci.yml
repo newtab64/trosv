@@ -1,6 +1,6 @@
 name: CI
 
-# The pipeline is split by area into reusable workflows (_api, _web, _ai, _infra,
+# The pipeline is split by area into reusable workflows (_api, _web, _infra,
 # _e2e, _stack) and local composite actions (.github/actions/*). This file only decides
 # WHAT runs (path filters) and gates the result (ci-ok).
 on:
@@ -36,7 +36,6 @@ jobs:
     outputs:
       api: ${{ steps.filter.outputs.api }}
       web: ${{ steps.filter.outputs.web }}
-      ai: ${{ steps.filter.outputs.ai }}
       infra: ${{ steps.filter.outputs.infra }}
       e2e: ${{ steps.filter.outputs.e2e }}
     steps:
@@ -53,7 +52,7 @@ jobs:
           set -euo pipefail
           emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; echo "$1=$2"; }
           if [ "$EVENT" != "pull_request" ]; then
-            for k in api web ai infra e2e; do emit "$k" true; done
+            for k in api web infra e2e; do emit "$k" true; done
             exit 0
           fi
           files="$(git diff --name-only "$BASE...$HEAD")"
@@ -62,12 +61,11 @@ jobs:
           shared='^(\.github/|docker-compose\.yml$|Makefile$|\.env\.example$)'
           api="$(hit "^apps/api/|$shared")"
           web="$(hit "^apps/web/|$shared")"
-          ai="$(hit "^apps/ai-service/|$shared")"
           infra="$(hit "^(apps/[^/]+/Dockerfile|infra/|scripts/)|$shared")"
           # The browser tests exercise API + web together, and need the web bundle.
           e2e=false
           if [ "$api" = true ] || [ "$web" = true ]; then e2e=true; web=true; fi
-          emit api "$api"; emit web "$web"; emit ai "$ai"; emit infra "$infra"; emit e2e "$e2e"
+          emit api "$api"; emit web "$web"; emit infra "$infra"; emit e2e "$e2e"
 
   api:
     needs: changes
@@ -79,11 +77,6 @@ jobs:
     if: needs.changes.outputs.web == 'true'
     uses: ./.github/workflows/_web.yml
 
-  ai-service:
-    needs: changes
-    if: needs.changes.outputs.ai == 'true'
-    uses: ./.github/workflows/_ai.yml
-
   infra:
     needs: changes
     if: needs.changes.outputs.infra == 'true'
@@ -92,11 +85,11 @@ jobs:
   # Real browser against a real seeded API + the production bundle. Also gates the
   # Deploy workflow (it fires on CI success on stable), so a red e2e blocks deploys.
   e2e:
-    needs: [changes, api, web, ai-service]
+    needs: [changes, api, web]
     if: needs.changes.outputs.e2e == 'true' && !cancelled() && !failure()
     uses: ./.github/workflows/_e2e.yml
 
-  # The real docker compose stack (nginx + FrankenPHP + Reverb + workers) - what ships. Runs
+  # The real docker compose stack (nginx + Rust backend + Reverb + scheduler) - what ships. Runs
   # whenever anything that can change it changed; also gates Deploy via ci-ok.
   stack:
     needs: changes
@@ -129,7 +122,7 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes, api, web, ai-service, infra, e2e, stack, secrets]
+    needs: [changes, api, web, infra, e2e, stack, secrets]
     steps:
       - name: Every job succeeded or was legitimately skipped
         env:

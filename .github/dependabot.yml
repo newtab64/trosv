@@ -1,11 +1,11 @@
 # Tu dong PR cap nhat dependencies (CVE + phien ban moi). Merge PR do nguoi
 # quyet - khong tu dong merge. Cac package-ecosystem tuong ung CI:
-# composer (backend job), npm (frontend job), docker (images trong compose
+# cargo (api job), npm (frontend job), docker (images trong compose
 # + Dockerfiles), github-actions (actions da pin SHA trong .github/workflows).
 
 version: 2
 updates:
-  - package-ecosystem: composer
+  - package-ecosystem: cargo
     directory: /apps/api
     schedule:
       interval: weekly
@@ -33,20 +33,6 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
 
-  - package-ecosystem: pip
-    directory: /apps/ai-service
-    schedule:
-      interval: weekly
-    open-pull-requests-limit: 1
-    groups:
-      minor-and-patch:
-        patterns:
-          - "*"
-        update-types: ["minor", "patch"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
-
   - package-ecosystem: docker
     directory: /apps/api
     schedule:
@@ -59,16 +45,6 @@ updates:
 
   - package-ecosystem: docker
     directory: /apps/web
-    schedule:
-      interval: monthly
-    open-pull-requests-limit: 1
-    groups:
-      docker-dependencies:
-        patterns:
-          - "*"
-
-  - package-ecosystem: docker
-    directory: /apps/ai-service
     schedule:
       interval: monthly
     open-pull-requests-limit: 1

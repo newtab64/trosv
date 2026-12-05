@@ -1,5 +1,9 @@
 # Hợp đồng AI: Backend <-> AI service
 
+> **Lịch sử (từ 2026-12-04):** service AI riêng đã bỏ, AI chạy trong `apps/api/src/modules/ai/` (ADR 0004).
+> Các payload và câu trả lời bên dưới vẫn là dạng dữ liệu nội bộ giữa phần endpoint và phần AI;
+> Base URL, mã lỗi HTTP và `apps/ai-service` không còn áp dụng.
+
 AI service là một ứng dụng FastAPI nhỏ. **Chỉ Backend gọi nó.** Frontend không bao giờ gọi. Backend chuẩn bị mọi dữ liệu (AI service không có database) và gửi kèm trong request. Nếu cần thay đổi, hãy sửa file này rồi báo cho cả nhóm.
 
 ## 1. Quy ước chung

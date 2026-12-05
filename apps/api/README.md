@@ -1,68 +1,20 @@
-# Backend - API nhà trọ cho sinh viên (Laravel 11)
+# TROSV API
 
-API theo `docs/contracts/API_CONTRACT.md`. Lỗi trả JSON `{ message }` (+ `errors` cho 422), thông báo tiếng Việt.
-
-## Chạy nhanh
-
-### Cách A: Docker (backend + PostgreSQL)
+Backend viết bằng [Laravel Rust](https://github.com/laravel/rust) (beta, 0.1.x): REST API, Reverb (tin nhắn thời gian thực), lịch dọn token và AI.
 
 ```bash
-cp apps/api/.env.example apps/api/.env
-docker compose up -d --build        # db + backend (+ ai-service nếu có thư mục)
-docker compose exec backend php artisan key:generate
-docker compose exec backend php artisan migrate --seed
+cp .env.example .env            # cần database rental (user rental/rental)
+cargo run -- key:generate
+cargo run -- migrate --force
+cargo run -- db:seed --force    # tài khoản và 22 phòng mẫu
+cargo run                       # http://localhost:8000
+cargo run -- reverb:start       # tin nhắn thời gian thực (BROADCAST_CONNECTION=reverb)
+cargo run -- schedule:work      # dọn token hết hạn
+cargo test   # needs DATABASE_URL, with a user that may create databases
 ```
 
-Backend chạy ở http://localhost:8000. Kiểm tra: `curl http://localhost:8000/api/cities`
+Chạy lệnh từ thư mục này: server đọc `storage/` và `database/seeders/` theo đường dẫn tương đối.
 
-### Cách B: Không Docker
+AI (gợi ý bạn ở ghép, tư vấn giá, khu vực, chat, viết mô tả) chạy ngay trong server, không có service AI riêng. Mặc định `FAKE_MODE=true` trả lời bằng luật cố định; đặt `FAKE_MODE=false` và `GEMINI_API_KEY` để dùng Gemini, lỗi thì tự quay về luật cố định. `resources/knowledge.md` là kiến thức nền cho chatbot.
 
-Cần PHP 8.2+, Composer, PostgreSQL 16. Chạy `docker compose up -d db` để có database, rồi:
-
-```bash
-cd apps/api
-composer install
-cp .env.example .env                # DB_HOST=127.0.0.1
-php artisan key:generate
-php artisan migrate --seed
-php artisan serve                   # http://localhost:8000 (chi de dev; image Docker dung FrankenPHP)
-```
-
-## Test
-
-```bash
-cd apps/api
-php artisan test                    # toàn bộ suite
-vendor/bin/pint --test app tests    # check style
-```
-
-Tài khoản demo (mật khẩu `password`):
-- Sinh viên: `student1@email.com` … `student10@email.com`
-- Chủ nhà: `landlord1@email.com` … `landlord3@email.com`
-
-## Cấu trúc chính
-
-| Thư mục | Nội dung |
-|---|---|
-| `app/Modules/Auth` | `User`, Auth/Profile, hồ sơ công khai sinh viên |
-| `app/Modules/Reference` | cities/wards/schools/amenities |
-| `app/Modules/Listing` | Listing/Review (duyệt + chi tiết + đánh giá), LandlordListing (CRUD + ảnh), `ListingPolicy` |
-| `app/Modules/Favorite` | Yêu thích (sinh viên) |
-| `app/Modules/Messaging` | Conversation/Message, Attachment (signed URL), events realtime, `ConversationService` |
-| `app/Modules/Ai` | `AiController`, `AiClient` (HTTP client gọi FastAPI), các service gợi ý |
-| `app/Shared` | `Controller` gốc, middleware (`role:student|landlord`, `throttle.api` 429 tiếng Việt, SecurityHeaders), `Support` |
-| `routes/api.php` | `/health` và nạp `app/Modules/*/routes.php` (mỗi module tự khai báo endpoint) |
-| `lang/vi` | Thông báo lỗi validate tiếng Việt |
-
-## Ghi chú kỹ thuật
-
-- `role` **không** nằm trong `$fillable` - chỉ được đặt khi tạo qua `register`/factory (`forceCreate`). Không endpoint nào đổi vai trò được.
-- Ảnh tin đăng: public disk `storage/app/public/listings`, tối đa 5 ảnh/tin, jpg/png/webp ≤ 5MB, xử lý atomic với rollback disk cleanup khi lỗi.
-- Tệp nhắn tin: **private** disk, chỉ mở qua signed URL 60 phút (không cần token, mở thẳng trong tab), tên file được khử nhiễm chống header injection.
-- `Model::preventLazyLoading(!isProduction())` - N+1 sẽ ném exception trong dev/test.
-- Rate limiting: 10 req/phút cho login/register (theo IP) và các endpoint AI (theo User ID cho người dùng đăng nhập). Mọi request guest thiếu `Accept: application/json` vẫn nhận JSON 401 (không redirect).
-
-## Dịch vụ AI (FastAPI proxy)
-
-Các endpoint `/ai/*` (roommates, price-advice, area-suggestions, chat, description) được định tuyến đầy đủ qua `AiController` và `AiService`, gọi tới AI service qua `config('services.ai.url')`. Khi AI service không khả dụng hoặc lỗi, backend tự động trả về 503 JSON `"Dịch vụ AI tạm thời không khả dụng."` theo hợp đồng.
-
+Kiểm tra như CI: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings` (0 cảnh báo), `cargo test`.

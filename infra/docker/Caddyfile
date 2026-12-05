@@ -26,6 +26,13 @@ http://{$DOMAIN} {
 }
 
 {$DOMAIN} {
+	# Backend Rust khong tu gioi han than request: 26 MB khop nginx (5 anh x 5 MB + du).
+	request_body {
+		max_size 26MB
+	}
+	# Backend Rust khong tu nen response (FrankenPHP truoc day co).
+	encode zstd gzip
+
 	# ---- WebSocket (Reverb) ------------------------------------
 	# Browser noi wss://$DOMAIN/app/$KEY - Reverb path la /app/*.
 	# Phai dat TRUOC /api/* de khong bi prefix khac nuot.

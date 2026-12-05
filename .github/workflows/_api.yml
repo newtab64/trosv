@@ -9,8 +9,11 @@ permissions:
 jobs:
   api:
     name: api
+    # GitHub only hosts Ubuntu runners, so the job runs inside Debian 13. Debian's own
+    # rustc is 1.85 and the crate needs 1.99, hence the official Rust image on trixie.
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    container: rust:1.99-trixie
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: apps/api
@@ -21,65 +24,34 @@ jobs:
           POSTGRES_DB: rental_test
           POSTGRES_USER: rental
           POSTGRES_PASSWORD: rental
-        ports:
-          - 5432:5432
         options: >-
           --health-cmd "pg_isready -U rental"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+    env:
+      CARGO_TERM_COLOR: always
+      # Tests create their own databases, so the user must be allowed to.
+      DATABASE_URL: postgres://rental:rental@postgres:5432/rental_test
     steps:
-      # Supply chain: actions are pinned to commit SHAs (a tag can be repointed,
-      # a commit cannot). The trailing comment keeps the version readable.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - run: composer validate --strict
+      - run: rustup component add clippy rustfmt
 
-      - uses: ./.github/actions/setup-php
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          coverage: pcov
+          path: |
+            /usr/local/cargo/registry
+            apps/api/target
+          key: api-${{ hashFiles('apps/api/Cargo.lock') }}
+          restore-keys: api-
 
-      - name: Pint (style)
-        run: ./vendor/bin/pint --test
+      - name: rustfmt
+        run: cargo fmt --check
 
-      # Larastan at the strictest level. The baseline freezes only the debt that
-      # existed when it was introduced: any NEW finding fails the job.
-      - name: PHPStan / Larastan (level max)
-        run: ./vendor/bin/phpstan analyse --no-progress --memory-limit=1G --error-format=github
+      # Strictest lints in Cargo.toml; any warning fails the job.
+      - name: clippy (zero warnings)
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
-      # Debt ratchet: the baseline may shrink, never grow. Compares with the target branch.
-      - name: PHPStan baseline must not grow
-        if: github.event_name == 'pull_request'
-        working-directory: .
-        env:
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          git fetch --no-tags --depth=1 origin "$BASE_REF"
-          before="$(git show "origin/$BASE_REF:apps/api/phpstan-baseline.neon" | grep -c 'message:' || true)"
-          after="$(grep -c 'message:' apps/api/phpstan-baseline.neon || true)"
-          echo "baseline entries: $before -> $after"
-          if [ "$after" -gt "$before" ]; then
-            echo "::error::phpstan-baseline.neon grew ($before -> $after). Fix the new findings instead of baselining them."
-            exit 1
-          fi
-
-      - name: Copy env for tests
-        run: |
-          cp .env.example .env
-          php artisan key:generate --force
-
-      # phpunit.xml fails on warnings, notices, deprecations, risky tests and
-      # stray output, so green means zero warnings. --min is a ratchet: measured 97.1%
-      # when it was added; raise it when coverage rises, never lower it.
       - name: Tests
-        run: php artisan test --coverage --min=96
-        env:
-          DB_CONNECTION: pgsql
-          DB_HOST: 127.0.0.1
-          DB_PORT: 5432
-          DB_DATABASE: rental_test
-          DB_USERNAME: rental
-          DB_PASSWORD: rental
-
-      - name: Composer audit
-        run: composer audit --locked --no-interaction
+        run: cargo test --locked

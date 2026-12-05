@@ -24,7 +24,7 @@ jobs:
       # point releases and pinned apt versions vanish from the mirrors.
       - name: hadolint (Dockerfiles)
         run: |
-          for f in apps/api/Dockerfile apps/web/Dockerfile apps/ai-service/Dockerfile; do
+          for f in apps/api/Dockerfile apps/web/Dockerfile; do
             docker run --rm -i \
               hadolint/hadolint@sha256:32dac94127fd60b7b7e3fbfc65e1383b9b5e25c9bfd7b8536de7a539fe68a12d \
               hadolint --failure-threshold warning --ignore DL3008 - < "$f"
@@ -60,7 +60,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [api, web, ai-service]
+        app: [api, web]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: docker build --pull apps/${{ matrix.app }}
