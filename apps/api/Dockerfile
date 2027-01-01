@@ -5,7 +5,7 @@
 # ============================================================
 
 # ---- Build stage ----------------------------------------------------------
-FROM rust:1.99-trixie AS build
+FROM rust:1.101-trixie AS build
 WORKDIR /app
 COPY . .
 # Cache registry + target giua cac lan build; copy binary ra ngoai cache mount.
